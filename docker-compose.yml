@@ -1,0 +1,15 @@
+name: roteadorhub
+
+services:
+  hub:
+    build: .
+    container_name: roteadorhub
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - hub_data:/data
+    restart: unless-stopped
+    mem_limit: 256m
+
+volumes:
+  hub_data:

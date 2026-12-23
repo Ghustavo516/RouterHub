@@ -1,0 +1,8 @@
+.env
+.idea
+*.sqlite3
+master.key
+backend/static/
+backend/.venv/
+frontend/roteadorhub-angular/node_modules/
+frontend/roteadorhub-angular/dist/
