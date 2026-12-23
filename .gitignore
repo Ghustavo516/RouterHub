@@ -1,5 +1,7 @@
 .env
 .idea
+docs
+frontend/roteadorhub-angular/.vscode
 *.sqlite3
 master.key
 backend/static/
