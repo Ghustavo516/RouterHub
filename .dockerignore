@@ -4,3 +4,8 @@
 **/__pycache__
 **/.venv
 .env
+config/routers.local.yaml
+config/routers.local.yml
+.pytest_cache
+.ruff_cache
+.idea

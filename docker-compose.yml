@@ -1,15 +1,73 @@
-name: roteadorhub
-
+name: bridge
 services:
-  hub:
-    build: .
-    container_name: roteadorhub
-    ports:
-      - "127.0.0.1:8787:8787"
+  broker-init:
+    image: eclipse-mosquitto:2
+    user: root
+    entrypoint: /bin/sh
+    command:
+      - -ec
+      - |
+        mkdir -p /auth /secrets
+        if [ ! -s /secrets/password ]; then
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /secrets/password
+        fi
+        rm -f /auth/passwords.tmp
+        mosquitto_passwd -b -c /auth/passwords.tmp bridge "$$(cat /secrets/password)"
+        mv -f /auth/passwords.tmp /auth/passwords
+        chown -R 1883:1883 /auth /secrets
+        chmod 700 /auth
+        chmod 750 /secrets
+        chmod 600 /auth/passwords
+        chmod 640 /secrets/password
     volumes:
-      - hub_data:/data
+      - bridge-auth:/auth
+      - bridge-secrets:/secrets
+  broker:
+    image: eclipse-mosquitto:2
+    depends_on:
+      broker-init:
+        condition: service_completed_successfully
+    ports:
+      - "${BRIDGE_MQTT_BIND_IP:-127.0.0.1}:1884:1883"
+    volumes:
+      - ./config/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - bridge-auth:/mosquitto/auth:ro
+      - bridge-data:/mosquitto/data
     restart: unless-stopped
-    mem_limit: 256m
+  bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "${BRIDGE_UID:-1000}:1883"
+    depends_on:
+      broker:
+        condition: service_started
+    environment:
+      BRIDGE_SUSPEND_MODELS: "${BRIDGE_SUSPEND_MODELS:-}"
+      BRIDGE_MQTT_HOST: broker
+      BRIDGE_MQTT_PORT: "1883"
+      BRIDGE_MQTT_PASSWORD_FILE: /run/bridge/password
+    volumes:
+      - ./config/routers.local.yaml:/app/config/routers.local.yaml:ro
+      - bridge-secrets:/run/bridge:ro
+    restart: unless-stopped
+  home-assistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    profiles: [review]
+    environment:
+      TZ: America/Sao_Paulo
+    ports:
+      - "${BRIDGE_HA_BIND_IP:-127.0.0.1}:18123:8123"
+    volumes:
+      - home-assistant-data:/config
+      - ./home_assistant/custom_components/bridge_admin:/config/custom_components/bridge_admin:ro
+    depends_on:
+      broker:
+        condition: service_started
+    restart: unless-stopped
 
 volumes:
-  hub_data:
+  bridge-auth:
+  bridge-secrets:
+  bridge-data:
+  home-assistant-data:
