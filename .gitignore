@@ -6,5 +6,5 @@ frontend/roteadorhub-angular/.vscode
 master.key
 backend/static/
 backend/.venv/
-frontend/roteadorhub-angular/node_modules/
+frontend/node_modules/
 frontend/roteadorhub-angular/dist/

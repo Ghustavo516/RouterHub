@@ -1,6 +1,6 @@
 FROM node:20-alpine AS frontend
 WORKDIR /ui
-COPY frontend/roteadorhub-angular/package.json frontend/roteadorhub-angular/package-lock.json ./
+COPY frontend/package.json frontend/roteadorhub-angular/package-lock.json ./
 RUN npm ci
 COPY frontend/roteadorhub-angular/ ./
 RUN npm run build
