@@ -92,6 +92,7 @@ services:
     volumes:
       - home-assistant-data:/config
       - ./home_assistant/custom_components/bridge_admin:/config/custom_components/bridge_admin:ro
+      - ./home_assistant/www:/config/www/bridge:ro
       - bridge-dashboard:/config/bridge:ro
     depends_on:
       broker:

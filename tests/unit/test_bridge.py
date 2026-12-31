@@ -106,6 +106,14 @@ def test_discovery_and_state_have_no_credentials(router):
     assert not any(topic.startswith("homeassistant/") for topic in publications)
 
 
+def test_uptime_is_displayed_in_hours_and_minutes(router):
+    _, config = sensor_config(router, "uptime_seconds")
+    assert config["name"] == "Tempo ligado"
+    assert "3600" in config["value_template"]
+    assert "unit_of_measurement" not in config
+    assert "device_class" not in config
+
+
 def test_discovery_is_published_once_not_on_each_poll(router):
     client = Mock()
     publisher = MqttPublisher(client)

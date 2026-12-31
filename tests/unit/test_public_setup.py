@@ -68,17 +68,24 @@ def test_dashboard_is_native_and_scales_with_router_count(tmp_path: Path):
     routers = [replace(router, id=f"router_{number}", name=f"Router {number}") for number in range(1, 8)]
     dashboard = build_dashboard(routers)
     assert dashboard["title"] == "Bridge"
-    assert len(dashboard["views"][0]["cards"]) == 16
-    assert all(card["type"] in {"entities", "markdown"} for card in dashboard["views"][0]["cards"])
+    assert dashboard["views"][0]["type"] == "sections"
+    assert len(dashboard["views"][0]["sections"]) == 8
+    assert len(dashboard["views"][0]["sections"][0]["cards"][0]["entities"]) <= 8
+    clients = dashboard["views"][0]["sections"][7]
+    assert clients["column_span"] == 3
+    assert clients["cards"][0]["type"] == "custom:bridge-clients-card"
+    assert clients["cards"][0]["grid_options"] == {"columns": "full"}
+    summary = dashboard["views"][0]["sections"][0]["cards"][0]
+    assert any(row.get("tap_action", {}).get("data", {}).get("action") == "reboot" for row in summary["entities"])
     assert dashboard["views"][1]["cards"][0]["type"] == "entities"
     assert all(row["type"] == "button" for row in dashboard["views"][1]["cards"][0]["entities"][1:])
     assert "cpu_usage_percent" not in supported_sensor_keys(router)
     path = tmp_path / "dashboard.yaml"
     write_dashboard(routers, path)
     content = path.read_text()
-    assert len(yaml.safe_load(content)["views"][0]["cards"]) == 16
+    assert len(yaml.safe_load(content)["views"][0]["sections"]) == 8
     assert "secret" not in content
-    assert "custom:" not in content
+    assert "custom:bridge-clients-card" in content
 
 
 def test_ax2_reads_dhcp_and_current_channel_without_writing(monkeypatch):
@@ -156,8 +163,8 @@ def test_dashboard_uses_existing_home_assistant_entity_ids(tmp_path: Path):
                     "entities": [
                         {
                             "platform": "mqtt",
-                            "unique_id": f"bridge_{router.id.encode().hex()}_firmware_version",
-                            "entity_id": "sensor.router_one_firmware",
+                            "unique_id": f"bridge_{router.id.encode().hex()}_model",
+                            "entity_id": "sensor.router_one_model",
                         }
                     ]
                 }
@@ -166,5 +173,6 @@ def test_dashboard_uses_existing_home_assistant_entity_ids(tmp_path: Path):
     )
     path = tmp_path / "dashboard.yaml"
     write_dashboard([router], path, registry)
-    cards = yaml.safe_load(path.read_text())["views"][0]["cards"]
-    assert any(row["entity"] == "sensor.router_one_firmware" for row in cards[0]["entities"])
+    summary = yaml.safe_load(path.read_text())["views"][0]["sections"][0]["cards"][0]
+    assert any(row["entity"] == "sensor.router_one_model" for row in summary["entities"])
+    assert any(row["entity"] == "sensor.bridge_6f6e65_overview" for row in summary["entities"])

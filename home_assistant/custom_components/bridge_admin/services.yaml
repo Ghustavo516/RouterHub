@@ -17,6 +17,7 @@ command:
             - block_device
             - unblock_device
             - refresh
+            - reboot
     parameters:
       name: Parâmetros
       selector:

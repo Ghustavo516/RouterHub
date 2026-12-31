@@ -15,7 +15,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry
 
 DOMAIN = "bridge_admin"
-ACTIONS = {"set_guest_network", "block_device", "unblock_device", "refresh"}
+ACTIONS = {"set_guest_network", "block_device", "unblock_device", "refresh", "reboot"}
 MAC_PATTERN = re.compile(r"(?:[A-Fa-f0-9]{2}:){5}[A-Fa-f0-9]{2}")
 
 
@@ -65,6 +65,8 @@ async def async_setup(hass, config):
             set(parameters) != {"enabled"} or type(parameters["enabled"]) is not bool
         ):
             raise HomeAssistantError("O estado da rede de convidados deve ser booleano.")
+        if action == "reboot" and parameters != {"confirmation": "REINICIAR"}:
+            raise HomeAssistantError("Confirmação de reinício inválida.")
         result = await send_command(hass, node, action, parameters)
         if not result.get("success"):
             raise HomeAssistantError(result.get("error", "O roteador não confirmou a operação."))

@@ -36,7 +36,7 @@ SENSORS = {
     "firmware_version": ("Firmware", None, None),
     "hardware_version": ("Hardware", None, None),
     "status": ("Estado", None, None),
-    "uptime_seconds": ("Tempo ligado", "s", "duration"),
+    "uptime_seconds": ("Tempo ligado", None, None),
     "connected_devices_count": ("Dispositivos conectados", None, None),
     "cpu_usage_percent": ("CPU", "%", None),
     "memory_usage_percent": ("Memória", "%", None),
@@ -220,6 +220,12 @@ def sensor_config(router, key, prefix="bridge"):
         config["value_template"] = "{{ value_json.count }}"
     if key == "ssid":
         config["value_template"] = "{{ (value_json.get('wifi_networks') or [''])[0] }}"
+    if key == "uptime_seconds":
+        config["value_template"] = (
+            "{% set seconds = value_json.get('uptime_seconds') %}"
+            "{{ ((seconds // 3600) | int) ~ ' h ' ~ (((seconds % 3600) // 60) | int) ~ ' min' "
+            "if seconds is number else '' }}"
+        )
     if key == "overview":
         config["value_template"] = "{{ value_json.status }}"
         config["json_attributes_topic"] = f"{prefix}/{node}/state"

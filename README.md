@@ -60,6 +60,10 @@ Home Assistant incluída no Compose usa o broker interno e o componente `bridge_
 Uma instalação Home Assistant existente pode ser ligada a um único broker MQTT por vez. [Documentação do Home
 Assistant](https://www.home-assistant.io/common-tasks/general/integrations/).
 
+O perfil `review` já registra o recurso do card de clientes. Em uma instalação Home Assistant existente, copie
+`home_assistant/www/bridge-clients-card.js` para `/config/www/bridge/` e registre
+`/local/bridge/bridge-clients-card.js?v=1` como recurso JavaScript do Lovelace para usar o dashboard Bridge.
+
 ## Descoberta e compatibilidade
 
 Na inicialização, o Bridge procura gateways que anunciam UPnP/SSDP na rede local e publica os endereços ainda sem
@@ -71,7 +75,7 @@ quando necessário, `MODEL` e `BRAND` ou `PROTOCOL` no `.env`.
 | --- | --- |
 | Huawei AX2 | Aparelho físico |
 | TP-Link Archer C60 | Aparelho físico, com autenticação TP-Link ID quando configurada |
-| TP-Link TL-WR849N | Conector disponível; acesso ao aparelho indisponível na validação atual |
+| TP-Link TL-WR849N | Aparelho físico, após corrigir o endereço local cadastrado |
 | MikroTik REST e OpenWrt ubus | Testes com respostas simuladas |
 
 O firmware determina quais dados e controles existem. O Bridge cria sensores somente para os campos suportados pelo
