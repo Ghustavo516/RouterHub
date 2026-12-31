@@ -1,0 +1,28 @@
+command:
+  name: Comando do Bridge
+  description: Executa uma operação suportada no roteador usando MQTT assinado. Requer administrador.
+  fields:
+    node:
+      name: Roteador
+      required: true
+      selector:
+        text: {}
+    action:
+      name: Ação
+      required: true
+      selector:
+        select:
+          options:
+            - set_guest_network
+            - block_device
+            - unblock_device
+            - refresh
+    parameters:
+      name: Parâmetros
+      selector:
+        object: {}
+    mac_entity:
+      name: Campo MAC
+      selector:
+        entity:
+          domain: input_text

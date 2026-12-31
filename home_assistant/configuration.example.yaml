@@ -1,0 +1,21 @@
+default_config:
+
+lovelace:
+  dashboards:
+    bridge-routers:
+      mode: yaml
+      filename: bridge/dashboard.yaml
+      title: Bridge
+      icon: mdi:router-network
+      show_in_sidebar: true
+      require_admin: true
+
+input_text:
+  bridge_client_mac:
+    name: MAC do cliente Bridge
+    min: 0
+    max: 17
+    initial: ""
+    icon: mdi:lan
+
+bridge_admin: {}

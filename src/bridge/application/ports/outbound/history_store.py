@@ -1,0 +1,9 @@
+from typing import Protocol
+
+
+class HistoryStore(Protocol):
+    def load(self, router_id: str) -> dict: ...
+
+    def save(self, router_id: str, state: dict, events: list[dict]) -> None: ...
+
+    def events(self, router_id: str, limit: int = 100) -> list[dict]: ...
