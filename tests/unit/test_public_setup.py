@@ -70,15 +70,22 @@ def test_dashboard_is_native_and_scales_with_router_count(tmp_path: Path):
     assert dashboard["title"] == "Bridge"
     assert dashboard["views"][0]["type"] == "sections"
     assert len(dashboard["views"][0]["sections"]) == 8
-    assert len(dashboard["views"][0]["sections"][0]["cards"][0]["entities"]) <= 8
+    assert len(dashboard["views"][0]["sections"][0]["cards"]) == 1
     clients = dashboard["views"][0]["sections"][7]
     assert clients["column_span"] == 3
     assert clients["cards"][0]["type"] == "custom:bridge-clients-card"
     assert clients["cards"][0]["grid_options"] == {"columns": "full"}
     summary = dashboard["views"][0]["sections"][0]["cards"][0]
+    assert any(row.get("name") == "Fabricante" for row in summary["entities"])
+    guest_rows = [row for row in summary["entities"] if row.get("type") == "conditional"]
+    assert {row["row"]["action_name"] for row in guest_rows} == {"Ativar", "Desativar"}
     assert any(row.get("tap_action", {}).get("data", {}).get("action") == "reboot" for row in summary["entities"])
-    assert dashboard["views"][1]["cards"][0]["type"] == "entities"
-    assert all(row["type"] == "button" for row in dashboard["views"][1]["cards"][0]["entities"][1:])
+    assert dashboard["views"][1]["title"] == "Detalhes"
+    assert len(dashboard["views"][1]["cards"]) == 7
+    detail_rows = dashboard["views"][1]["cards"][0]["entities"]
+    assert any(row.get("name") == "SSID 2,4 GHz" for row in detail_rows if isinstance(row, dict))
+    actions = [row.get("tap_action", {}).get("data", {}).get("action") for row in detail_rows if isinstance(row, dict)]
+    assert "block_device" in actions
     assert "cpu_usage_percent" not in supported_sensor_keys(router)
     path = tmp_path / "dashboard.yaml"
     write_dashboard(routers, path)

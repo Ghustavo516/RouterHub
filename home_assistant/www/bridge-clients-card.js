@@ -25,25 +25,28 @@ class BridgeClientsCard extends HTMLElement {
         .title { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
         h2 { font-size: 1.25rem; font-weight: 500; margin: 0; }
         .count { color: var(--secondary-text-color); font-size: 0.9rem; white-space: nowrap; }
-        .head, .row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(110px, 1fr) minmax(150px, 1fr)
-          minmax(160px, 1fr); gap: 16px; align-items: center; }
+        .head, .row { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(100px, .8fr)
+          minmax(140px, 1fr) minmax(150px, 1fr) minmax(135px, .9fr); gap: 16px; align-items: center; }
         .head { color: var(--secondary-text-color); font-size: 0.8rem; padding: 0 10px 10px; }
         .row { border-top: 1px solid var(--divider-color); padding: 12px 10px; }
         .row:hover { background: var(--secondary-background-color); border-radius: 8px; }
         .cell { min-width: 0; overflow-wrap: anywhere; }
         .name { font-weight: 600; }
         .mac { color: var(--secondary-text-color); font-size: 0.8rem; margin-top: 3px; }
+        .badge { display: inline-flex; padding: 5px 9px; border-radius: 999px; background: color-mix(in srgb,
+          var(--primary-color) 18%, transparent); color: var(--primary-color); font-size: 0.8rem; white-space: nowrap; }
         .empty { color: var(--secondary-text-color); padding: 14px 10px; }
         @media (max-width: 720px) {
           .head { display: none; }
           .row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-          .device, .since { grid-column: 1 / -1; }
+          .device, .since, .duration { grid-column: 1 / -1; }
           .cell[data-label]::before { content: attr(data-label); display: block; color: var(--secondary-text-color);
             font-size: 0.75rem; margin-bottom: 3px; }
         }
       </style>
       <div class="title"><h2>Dispositivos conectados</h2><span class="count"></span></div>
-      <div class="head"><span>Dispositivo</span><span>IP</span><span>Roteador</span><span>Conectado desde</span></div>
+      <div class="head"><span>Dispositivo</span><span>IP</span><span>Roteador</span><span>Conectado desde</span>
+        <span>Tempo conectado</span></div>
       <div class="rows" role="list"></div>
     `;
     card.querySelector(".count").textContent = `${clients.length} online`;
@@ -75,15 +78,26 @@ class BridgeClientsCard extends HTMLElement {
       const since = client.connected_since && !Number.isNaN(date.getTime())
         ? new Intl.DateTimeFormat(hass.language || "pt-BR", { dateStyle: "short", timeStyle: "short" }).format(date)
         : "—";
+      const elapsedMinutes = since === "—" ? null : Math.max(0, Math.floor((Date.now() - date.getTime()) / 60000));
+      const duration = elapsedMinutes === null ? "—"
+        : `${Math.floor(elapsedMinutes / 60)} h ${elapsedMinutes % 60} min`;
       for (const [label, value, className] of [
         ["IP", client.ip || "—", "ip"],
         ["Roteador", client.router || "—", "router"],
         ["Conectado desde", since, "since"],
+        ["Tempo conectado", duration, "duration"],
       ]) {
         const cell = document.createElement("div");
         cell.className = `cell ${className}`;
         cell.dataset.label = label;
-        cell.textContent = value;
+        if (className === "duration") {
+          const badge = document.createElement("span");
+          badge.className = "badge";
+          badge.textContent = value;
+          cell.append(badge);
+        } else {
+          cell.textContent = value;
+        }
         row.append(cell);
       }
       list.append(row);

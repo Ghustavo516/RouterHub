@@ -3,7 +3,7 @@ default_config:
 lovelace:
   resource_mode: yaml
   resources:
-    - url: /local/bridge/bridge-clients-card.js?v=1
+    - url: /local/bridge/bridge-clients-card.js?v=2
       type: module
   dashboards:
     bridge-routers:

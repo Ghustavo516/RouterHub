@@ -33,13 +33,14 @@ def build_dashboard(routers, entity_ids=None):
         for router in routers
     }
     sections = []
-    controls = []
+    details = []
     for router in routers:
         node = router.id.encode().hex()
         prefix = f"sensor.bridge_{node}_"
         supported = supported_sensor_keys(router)
         summary = (
             ("overview", "Estado"),
+            ("manufacturer", "Fabricante"),
             ("model", "Modelo"),
             ("local_ip_address", "IP local"),
             ("wan_ip_address", "IP WAN"),
@@ -50,11 +51,34 @@ def build_dashboard(routers, entity_ids=None):
         )
         model = router.model.lower().replace(" ", "").replace("-", "")
         guest_control = router.controls_enabled and model in {"ax2", "c60", "archerc60"}
-        entities = [
-            {"entity": entity_ids.get(f"bridge_{node}_{key}", prefix + key), "name": name}
-            for key, name in summary
-            if key in supported and (key != "guest_network_enabled" or not guest_control)
-        ]
+        entities = []
+        for key, name in summary:
+            if key not in supported:
+                continue
+            if key == "guest_network_enabled" and guest_control:
+                guest_entity = entity_ids.get(f"bridge_{node}_{key}", prefix + key)
+                for state, enabled, label, icon in (
+                    ("False", True, "Ativar", "mdi:wifi"),
+                    ("True", False, "Desativar", "mdi:wifi-off"),
+                ):
+                    control = _control(
+                        router,
+                        "set_guest_network",
+                        f"{label} convidados",
+                        {"parameters": {"enabled": enabled}},
+                        icon,
+                    )
+                    control["name"] = "Rede de convidados"
+                    control["action_name"] = label
+                    entities.append(
+                        {
+                            "type": "conditional",
+                            "conditions": [{"entity": guest_entity, "state": state}],
+                            "row": control,
+                        }
+                    )
+            else:
+                entities.append({"entity": entity_ids.get(f"bridge_{node}_{key}", prefix + key), "name": name})
         if router.controls_enabled:
             entities.append(
                 _control(
@@ -65,67 +89,43 @@ def build_dashboard(routers, entity_ids=None):
                     "mdi:restart",
                 )
             )
-        cards = [{"type": "entities", "title": router.name, "entities": entities, "show_header_toggle": False}]
-        if guest_control and "guest_network_enabled" in supported:
-            guest_entity = entity_ids.get(f"bridge_{node}_guest_network_enabled", prefix + "guest_network_enabled")
-            for state, enabled, label, icon, color in (
-                ("False", True, "Ativar", "mdi:wifi", "blue"),
-                ("True", False, "Desativar", "mdi:wifi-off", "red"),
-            ):
-                cards.append(
-                    {
-                        "type": "conditional",
-                        "conditions": [{"condition": "state", "entity": guest_entity, "state": state}],
-                        "card": {
-                            "type": "heading",
-                            "heading": "Rede de convidados",
-                            "heading_style": "subtitle",
-                            "badges": [
-                                {
-                                    "type": "button",
-                                    "text": label,
-                                    "icon": icon,
-                                    "color": color,
-                                    "tap_action": _control(
-                                        router,
-                                        "set_guest_network",
-                                        f"{label} convidados",
-                                        {"parameters": {"enabled": enabled}},
-                                    )["tap_action"],
-                                }
-                            ],
-                        },
-                    }
-                )
         sections.append(
             {
                 "type": "grid",
-                "cards": cards,
+                "cards": [
+                    {"type": "entities", "title": router.name, "entities": entities, "show_header_toggle": False}
+                ],
             }
         )
-        router_controls = []
-        if router.controls_enabled and model in {"ax2", "c60", "archerc60"}:
-            router_controls.extend(
-                _control(
-                    router,
-                    "set_guest_network",
-                    label,
-                    {"parameters": {"enabled": enabled}},
-                    "mdi:wifi" if enabled else "mdi:wifi-off",
-                )
-                for enabled, label in ((True, "Ativar convidados"), (False, "Desativar convidados"))
-            )
+        detail_fields = (
+            ("firmware_version", "Firmware"),
+            ("hardware_version", "Hardware"),
+            ("ssid_2g", "SSID 2,4 GHz"),
+            ("ssid_5g", "SSID 5 GHz"),
+            ("channel_2g", "Canal 2,4 GHz"),
+            ("channel_5g", "Canal 5 GHz"),
+            ("dns_primary", "DNS primário"),
+            ("dns_secondary", "DNS secundário"),
+            ("dhcp_enabled", "Servidor DHCP"),
+            ("dhcp_start", "Início DHCP"),
+            ("dhcp_end", "Fim DHCP"),
+        )
+        router_details = [
+            {"entity": entity_ids.get(f"bridge_{node}_{key}", prefix + key), "name": name}
+            for key, name in detail_fields
+            if key in supported
+        ]
         if router.controls_enabled and model == "ax2":
-            router_controls.insert(0, "input_text.bridge_client_mac")
+            router_details.append("input_text.bridge_client_mac")
             for action, label, icon in (
                 ("block_device", "Bloquear cliente", "mdi:lan-disconnect"),
                 ("unblock_device", "Liberar cliente", "mdi:lan-connect"),
             ):
-                router_controls.append(
+                router_details.append(
                     _control(router, action, label, {"mac_entity": "input_text.bridge_client_mac"}, icon)
                 )
-        if router_controls:
-            controls.append({"type": "entities", "title": router.name, "entities": router_controls})
+        if router_details:
+            details.append({"type": "entities", "title": router.name, "entities": router_details})
     sections.append(
         {
             "type": "grid",
@@ -150,8 +150,8 @@ def build_dashboard(routers, entity_ids=None):
             "sections": sections,
         },
     ]
-    if controls:
-        views.append({"title": "Controles", "path": "controles", "icon": "mdi:network", "cards": controls})
+    if details:
+        views.append({"title": "Detalhes", "path": "detalhes", "icon": "mdi:information-outline", "cards": details})
     return {
         "title": "Bridge",
         "views": views,
