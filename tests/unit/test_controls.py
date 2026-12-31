@@ -8,6 +8,7 @@ from bridge.application.usecases.control_router import ControlRouter
 from bridge.domain.enums.router_brand import RouterBrand
 from bridge.domain.execeptions.router_error import RouterCapabilityError, RouterProtocolError
 from bridge.domain.models.router import Router
+from bridge.infraestructure.adapters.routers.huawei import controls as huawei_controls
 from bridge.infraestructure.adapters.routers.router_control_gateway import RouterControlGateway
 from bridge.infraestructure.adapters.routers.tplink.archerC60.protocol import TPLinkLuciSession
 
@@ -75,6 +76,72 @@ def test_guest_control_preserves_configuration_and_confirms_result():
     with pytest.raises(RouterProtocolError):
         session.set_guest(False)
     assert len(writes) == 1
+
+
+def test_ax2_guest_toggle_uses_native_payload_and_confirms_both_bands(monkeypatch, router):
+    router = replace(router, controls_enabled=True)
+    current = [
+        {
+            "ID": f"radio-{band}",
+            "WifiSsid": "Visitors",
+            "ValidTime": 3,
+            "SecOpt": "aes",
+            "WpaPreSharedKey": "********",
+            "EnableFrequency": False,
+        }
+        for band in ("2g", "5g")
+    ]
+    writes = []
+
+    def request(path, payload=None):
+        if path == "/api/system/encpubkey":
+            return {}
+        if payload is not None:
+            writes.append((path, deepcopy(payload)))
+            for item in current:
+                changed = payload["data"]["config2g" if item["ID"] == "radio-2g" else "config5g"]
+                item["EnableFrequency"] = changed["Enable"]
+                item["WifiSsid"] = changed["WifiSsid"]
+            return {"errcode": 0}
+        return deepcopy(current)
+
+    monkeypatch.setattr(huawei_controls, "_control", lambda _router, operation: operation(request, {"token": "fake"}))
+    from bridge.infraestructure.adapters.routers.huawei import settings as huawei_settings
+
+    monkeypatch.setattr(huawei_settings, "encrypt_preserved_key", lambda value, _public: "encrypted:" + value)
+    assert huawei_controls.set_guest(router, True)["confirmed"] is True
+    assert writes[0][0] == "/api/ntwk/guest_network"
+    for band in ("config2g", "config5g"):
+        data = writes[0][1]["data"][band]
+        assert data["Enable"] is True
+        assert data["WpaPreSharedKey"] == "encrypted:********"
+        assert data["WifiSsid"] == "Visitors"
+    assert huawei_controls.configure_guest(router, {"ssid": "Guests", "password": "secure-pass-123", "enabled": True})[
+        "confirmed"
+    ]
+    for band in ("config2g", "config5g"):
+        assert writes[1][1]["data"][band]["WifiSsid"] == "Guests"
+        assert writes[1][1]["data"][band]["WpaPreSharedKey"] == "encrypted:secure-pass-123"
+    current[0]["WpaPreSharedKey"] = "invalid-masked-key"
+    with pytest.raises(RouterCapabilityError):
+        huawei_controls.set_guest(router, False)
+    assert len(writes) == 2
+
+
+def test_ax2_guest_action_requires_boolean_and_enabled_controls(router):
+    repository, gateway = Mock(), Mock()
+    repository.find_by_id.return_value = replace(router, controls_enabled=True)
+    assert ControlRouter(repository, gateway).validate("ax2", "set_guest_network", {"enabled": True})[1] == {
+        "enabled": True
+    }
+    with pytest.raises(ValueError):
+        ControlRouter(repository, gateway).execute("ax2", "set_guest_network", {"enabled": "on"})
+    with pytest.raises(ValueError):
+        ControlRouter(repository, gateway).execute("ax2", "configure_guest_network", {"password": "weak"})
+    repository.find_by_id.return_value = router
+    with pytest.raises(RouterCapabilityError):
+        ControlRouter(repository, gateway).execute("ax2", "set_guest_network", {"enabled": True})
+    gateway.execute.assert_not_called()
 
 
 def test_mqtt_rejects_retained_duplicate_and_disabled_commands(router):

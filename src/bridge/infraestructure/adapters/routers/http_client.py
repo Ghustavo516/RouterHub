@@ -48,17 +48,26 @@ class RouterHttpClient:
     def post_form(self, path: str, payload: dict, operation: str = "read") -> dict | list:
         import re
 
-        if not re.fullmatch(
-            r"/cgi-bin/luci/;stok=[\w-]*(?:/login\?form=(?:auth|keys|login|cloud_login|get_eweb_url)|/admin/status\?form=all|/admin/wireless\?form=guest&form=guest_2g&form=guest_5g)",
-            path,
-        ):
+        from bridge.infraestructure.adapters.routers.tplink.archerC60.settings import SECTIONS, WRITE_FIELDS
+
+        match = re.fullmatch(r"/cgi-bin/luci/;stok=[\w-]*(/.*)", path)
+        endpoint = match[1] if match else ""
+        guest_path = "/admin/wireless?form=guest&form=guest_2g&form=guest_5g"
+        endpoints = {*SECTIONS.values(), "/admin/status?form=all", guest_path, "/admin/system?form=reboot"}
+        endpoints.update(f"/login?form={form}" for form in ("auth", "keys", "login", "cloud_login", "get_eweb_url"))
+        if endpoint not in endpoints:
             raise RouterProtocolError("Endpoint TP-Link não permitido.")
-        if path.endswith(("form=auth", "form=keys", "form=get_eweb_url")) and payload != {"operation": "read"}:
-            raise RouterProtocolError("Operação TP-Link não permitida.")
+        if endpoint in {"/login?form=auth", "/login?form=keys", "/login?form=get_eweb_url"}:
+            if payload != {"operation": "read"} or operation != "read":
+                raise RouterProtocolError("Operação TP-Link não permitida.")
+        elif set(payload) != {"sign", "data"} or not all(isinstance(value, str) for value in payload.values()):
+            raise RouterProtocolError("O transporte TP-Link exige um envelope de autenticação ou leitura cifrado.")
+        if endpoint == "/admin/system?form=reboot" and operation != "write":
+            raise RouterProtocolError("Operação de reinicialização inválida.")
         if operation not in {"read", "login", "write"}:
             raise RouterProtocolError("Operação TP-Link não permitida.")
         if operation == "write" and (
-            not self._controls_enabled or not path.endswith("/admin/wireless?form=guest&form=guest_2g&form=guest_5g")
+            not self._controls_enabled or endpoint not in {*WRITE_FIELDS, guest_path, "/admin/system?form=reboot"}
         ):
             raise RouterProtocolError("Controles desativados ou operação TP-Link não permitida.")
         return self._parse_json(self._request("POST", path, data=payload))
@@ -103,9 +112,18 @@ class RouterHttpClient:
             "/api/app/qosclass_host",
             "/api/system/changedevicename",
             "/api/ntwk/lan_ipaddressreserve",
+            "/api/ntwk/WlanGuideBasic",
+            "/api/ntwk/guest_network",
+            "/api/service/reboot.cgi",
         }:
             raise RouterProtocolError("Controle Huawei não permitido.")
         return self._parse_json(self._request("POST", path, json=payload))
+
+    def reboot_cgi(self):
+        if not self._controls_enabled:
+            raise RouterProtocolError("Controles desativados neste roteador.")
+        body = "[ACT_REBOOT#0,0,0,0,0,0#0,0,0,0,0,0]0,0\r\n"
+        return self._request("POST", "/cgi?7", content=body, headers={"Content-Type": "text/plain"}).text
 
     def write_cgi(self, stack: str, attributes: dict[str, str]) -> str:
         import re
@@ -115,11 +133,17 @@ class RouterHttpClient:
         if (
             not re.fullmatch(r"[0-9]+(?:,[0-9]+){5}", stack)
             or not attributes
-            or not set(attributes) <= {"Enable", "SSID"}
+            or not set(attributes)
+            <= {"Enable", "SSID", "Channel", "AutoChannelEnable", "SSIDAdvertisementEnabled", "X_TP_Bandwidth"}
         ):
             raise RouterProtocolError("Controle CGI não permitido.")
-        if "Enable" in attributes and attributes["Enable"] not in {"0", "1"}:
-            raise RouterProtocolError("Estado Wi-Fi inválido.")
+        for key in ("Enable", "AutoChannelEnable", "SSIDAdvertisementEnabled"):
+            if key in attributes and attributes[key] not in {"0", "1"}:
+                raise RouterProtocolError("Estado Wi-Fi inválido.")
+        if "Channel" in attributes and attributes["Channel"] not in {str(i) for i in range(1, 15)}:
+            raise RouterProtocolError("Canal Wi-Fi inválido.")
+        if "X_TP_Bandwidth" in attributes and attributes["X_TP_Bandwidth"] not in {"Auto", "20M", "40M"}:
+            raise RouterProtocolError("Largura Wi-Fi inválida.")
         if "SSID" in attributes:
             ssid = attributes["SSID"]
             if not isinstance(ssid, str) or not 1 <= len(ssid.encode()) <= 32 or any(ord(c) < 32 for c in ssid):

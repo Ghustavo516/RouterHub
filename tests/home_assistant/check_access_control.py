@@ -107,19 +107,22 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         async def publish(hass, topic, payload, **kwargs):
             command = json.loads(payload)
             messages.append(command)
-            callbacks[0](SimpleNamespace(payload=json.dumps({"success": True, "request_id": command["nonce"]})))
+            callbacks[-1](SimpleNamespace(payload=json.dumps({"success": True, "request_id": command["nonce"]})))
 
         with (
             patch("custom_components.bridge_admin.mqtt.async_subscribe", subscribe),
             patch("custom_components.bridge_admin.mqtt.async_publish", publish),
         ):
-            response = await ActionView(self.hass).post(
-                Request(
-                    self.user,
-                    {"node": "74657374", "action": "refresh", "parameters": {}},
-                    token,
+            for action, parameters in (
+                ("refresh", {}),
+                ("reboot", {"confirmation": "REINICIAR"}),
+                ("reboot_all", {"confirmation": "REINICIAR TODOS"}),
+            ):
+                response = await ActionView(self.hass).post(
+                    Request(self.user, {"node": "74657374", "action": action, "parameters": parameters}, token)
                 )
-            )
+                self.assertEqual(response.status, 200)
+                self.assertIn("signature", messages[-1])
         self.assertEqual(response.status, 200)
         self.assertTrue(json.loads(response.body)["success"])
         self.assertIn("signature", messages[0])

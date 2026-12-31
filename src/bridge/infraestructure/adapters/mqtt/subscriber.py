@@ -12,13 +12,17 @@ from bridge.domain.execeptions.router_error import RouterError
 class MqttSubscriber:
     """Queue commands outside the MQTT thread. Retained and duplicate deliveries cannot mutate routers."""
 
-    def __init__(self, repository, control_router, gateway, publisher, client, tracker=None):
+    def __init__(
+        self, repository, control_router, gateway, publisher, client, tracker=None, scheduler=None, diagnostics=None
+    ):
         self.repository = repository
         self.control_router = control_router
         self.gateway = gateway
         self.publisher = publisher
         self.client = client
         self.tracker = tracker
+        self.scheduler = scheduler
+        self.diagnostics = diagnostics
         self.pending = queue.Queue(maxsize=32)
         self.last_refresh = {}
         self.seen = {}
@@ -77,6 +81,41 @@ class MqttSubscriber:
                 if not isinstance(command, dict) or not isinstance(command.get("action"), str):
                     raise ValueError("Comando inválido.")
                 request_id = command.get("nonce")
+                if command["action"] in {"create_schedule", "cancel_schedule", "diagnostics", "reboot_all"} or (
+                    command["action"] == "reboot" and self.scheduler is not None
+                ):
+                    if not self._authorized(command):
+                        raise ValueError("Sessão administrativa não autorizada.")
+                    parameters = command.get("parameters", {})
+                    if not isinstance(parameters, dict):
+                        raise ValueError("Parâmetros inválidos.")
+                    if command["action"] == "reboot":
+                        if set(parameters) != {"confirmation"}:
+                            raise ValueError("Confirmação inválida.")
+                        data = self.scheduler.reboot_one(router.id, parameters["confirmation"])
+                    elif command["action"] == "reboot_all":
+                        if self.scheduler is None or set(parameters) != {"confirmation"}:
+                            raise ValueError("Confirmação inválida.")
+                        data = self.scheduler.reboot_all(parameters["confirmation"])
+                    elif command["action"] == "diagnostics":
+                        if self.diagnostics is None or set(parameters) not in ({"kind"}, {"kind", "name"}):
+                            raise ValueError("Diagnóstico indisponível.")
+                        data = self.diagnostics.execute(router, **parameters)
+                    elif command["action"] == "create_schedule":
+                        if self.scheduler is None or set(parameters) != {"action", "parameters", "execute_at"}:
+                            raise ValueError("Agendamento inválido.")
+                        data = {"id": self.scheduler.create(router.id, **parameters)}
+                    else:
+                        if self.scheduler is None or set(parameters) != {"id"}:
+                            raise ValueError("Cancelamento inválido.")
+                        self.scheduler.cancel(router.id, parameters["id"])
+                        data = {"cancelled": True}
+                    self.client.publish(
+                        f"bridge/{parts[1]}/result",
+                        json.dumps({"success": True, "request_id": request_id, "data": data}),
+                        retain=False,
+                    )
+                    continue
                 if command["action"] == "approve_device":
                     if not self._authorized(command) or self.tracker is None:
                         raise ValueError("Sessão administrativa não autorizada.")
@@ -95,6 +134,16 @@ class MqttSubscriber:
                     raise ValueError("Autenticação suspensa até o roteador reconectar após reinicialização.")
                 if command["action"] != "refresh" and not self._authorized(command):
                     raise ValueError("Sessão administrativa não autorizada.")
+                if command["action"] == "read_settings":
+                    if command.get("parameters", {}) != {}:
+                        raise ValueError("Parâmetros inválidos.")
+                    data = self.control_router.gateway.read_settings(router)
+                    self.client.publish(
+                        f"bridge/{parts[1]}/result",
+                        json.dumps({"success": True, "request_id": request_id, "data": data}),
+                        retain=False,
+                    )
+                    continue
                 if command["action"] == "refresh":
                     now = time.monotonic()
                     if now - self.last_refresh.get(router.id, -100) < 10:
@@ -102,7 +151,9 @@ class MqttSubscriber:
                     self.last_refresh[router.id] = now
                 else:
                     try:
-                        self.control_router.execute(router.id, command["action"], command.get("parameters", {}))
+                        result = self.control_router.execute(
+                            router.id, command["action"], command.get("parameters", {})
+                        )
                     except (RouterError, ValueError, TypeError, KeyError):
                         if self.tracker is not None:
                             self.tracker.audit(router.id, command["action"][:64], False)
@@ -111,6 +162,13 @@ class MqttSubscriber:
                     if self.tracker is not None:
                         self.tracker.audit(router.id, command["action"][:64], True)
                         self.publisher.publish_history(router)
+                    if isinstance(result, dict) and result.get("accepted") is True:
+                        self.client.publish(
+                            f"bridge/{parts[1]}/result",
+                            json.dumps({"success": True, "request_id": request_id, "data": result}),
+                            retain=False,
+                        )
+                        continue
                 metric, devices = self.gateway.collect(router)
                 self.publisher.publish(router, metric, devices)
                 self.client.publish(

@@ -19,6 +19,8 @@ class MqttPublisher:
                     "name": router.name,
                     "brand": router.brand.value,
                     "model": router.model,
+                    "host": router.host,
+                    "port": router.port,
                     "controls_enabled": router.controls_enabled,
                 }
                 for router in routers
@@ -48,6 +50,24 @@ class MqttPublisher:
         for topic, config in control_configs(router):
             self.client.publish(topic, json.dumps(config))
         self.publish_control_availability(router)
+        node = router.id.encode().hex()
+        device = sensor_config(router, "status")[1]["device"]
+        self.client.publish(
+            f"homeassistant/sensor/bridge_{node}/operations/config",
+            json.dumps(
+                {
+                    "name": "Operações agendadas",
+                    "unique_id": f"bridge_{node}_operations",
+                    "default_entity_id": f"sensor.bridge_{node}_operations",
+                    "device": device,
+                    "state_topic": f"bridge/{node}/operations",
+                    "value_template": "{{ value_json.pending }}",
+                    "json_attributes_topic": f"bridge/{node}/operations",
+                    "availability_topic": "bridge/availability",
+                    "entity_category": "diagnostic",
+                }
+            ),
+        )
         if self.tracker is not None:
             node = router.id.encode().hex()
             device = sensor_config(router, "status")[1]["device"]
@@ -71,6 +91,15 @@ class MqttPublisher:
                     ),
                 )
             self.publish_history(router)
+
+    def publish_operations(self, router, operations):
+        node = router.id.encode().hex()
+        self.client.publish(
+            f"bridge/{node}/operations",
+            json.dumps(
+                {"pending": sum(operation["status"] == "pending" for operation in operations), "operations": operations}
+            ),
+        )
 
     def publish_history(self, router):
         if self.tracker is not None:

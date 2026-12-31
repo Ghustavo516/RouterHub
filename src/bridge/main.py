@@ -49,6 +49,7 @@ def main() -> int:
 
     client = None
     subscriber = None
+    scheduler = None
     history_store = None
     try:
         publisher = ConsolePublisher()
@@ -58,19 +59,36 @@ def main() -> int:
 
             history_store = SqliteHistoryStore(Path(os.environ.get("BRIDGE_HISTORY_PATH", "data/history.sqlite3")))
             tracker = TrackNetwork(history_store)
+            from bridge.application.usecases.network_diagnostics import NetworkDiagnostics
+            from bridge.application.usecases.schedule_operations import ScheduleOperations
+            from bridge.infraestructure.adapters.diagnostics.network_diagnostics import LocalNetworkDiagnostics
+            from bridge.infraestructure.adapters.persistence.sqlite_operation_store import SqliteOperationStore
+
             client = MqttClient()
             publisher = MqttPublisher(client, tracker)
+            controls = ControlRouter(configuration.router_repository, RouterControlGateway())
+            scheduler = ScheduleOperations(
+                SqliteOperationStore(history_store.connection),
+                controls,
+                configuration.router_repository,
+                publisher,
+                tracker,
+            )
             subscriber = MqttSubscriber(
                 configuration.router_repository,
-                ControlRouter(configuration.router_repository, RouterControlGateway()),
+                controls,
                 configuration.router_gateway,
                 publisher,
                 client,
                 tracker=tracker,
+                scheduler=scheduler,
+                diagnostics=NetworkDiagnostics(LocalNetworkDiagnostics()),
             )
             client.set_command_handler(subscriber.on_message)
             client.connect()
             publisher.publish_catalog(routers)
+            for router in routers:
+                scheduler.publish(router.id)
         poll = PollRouters(configuration.router_repository, configuration.router_gateway, publisher)
         suspended_models = os.environ.get("BRIDGE_SUSPEND_MODELS", "").split(",")
         for router in routers:
@@ -84,6 +102,8 @@ def main() -> int:
             while time.monotonic() < deadline:
                 if subscriber is not None:
                     subscriber.process_pending()
+                if scheduler is not None:
+                    scheduler.tick()
                 time.sleep(0.2)
     except KeyboardInterrupt:
         return 0

@@ -52,6 +52,15 @@ test("unlocked admin receives consolidated interface and router actions", () => 
   assert.match(panel.shadowRoot.innerHTML, /Somente leitura/);
   assert.doesNotMatch(panel.shadowRoot.innerHTML, /id="unlock"/);
 });
+test("clicking a router card opens the administration popup", () => {
+  const panel = fixture();
+  panel.session = "synthetic";
+  panel.expires = Date.now() + 60000;
+  panel.click({ target: { closest: () => ({ dataset: { action: "router", node: "74657374" } }) } });
+  assert.equal(panel.selected.name, "Private router");
+  assert.match(panel.shadowRoot.innerHTML, /class="admin-dialog"/);
+  assert.match(panel.shadowRoot.innerHTML, /data-tab="information"\s+class="active"\s+aria-current="page"/);
+});
 test("enabled router exposes controls without the read-only lock", () => {
   const panel = fixture();
   panel.session = "synthetic";
@@ -147,4 +156,74 @@ test("CSV export neutralizes spreadsheet formulas and locked sessions cannot exp
   panel.exportHistory("csv");
   assert.equal(downloads, 1);
   assert.match(exported, /"'=1\+1"/);
+});
+
+test("router popup groups controls in tabs and reboot requires a second confirmation", async () => {
+  for (const model of ["AX2", "Archer C60", "TL-WR849N"]) {
+    const panel = fixture();
+    panel.session = "synthetic";
+    panel.expires = Date.now() + 60000;
+    panel.selected = { node: "74657374", name: "Router", model, controls_enabled: true };
+    panel.render();
+    assert.match(panel.shadowRoot.innerHTML, /class="admin-dialog"/);
+    assert.match(panel.shadowRoot.innerHTML, /data-action="request-reboot"/);
+    assert.match(panel.shadowRoot.innerHTML, /data-tab="information"/);
+    assert.match(panel.shadowRoot.innerHTML, /data-tab="wifi"/);
+    assert.match(panel.shadowRoot.innerHTML, /data-tab="dhcp"/);
+    assert.match(panel.shadowRoot.innerHTML, /data-tab="dns"/);
+    assert.match(panel.shadowRoot.innerHTML, /data-tab="devices"/);
+    assert.match(panel.shadowRoot.innerHTML, /data-tab="diagnostics"/);
+    assert.doesNotMatch(panel.shadowRoot.innerHTML, /data-action="diagnostic"/);
+    const click = (action, extra = {}) =>
+      panel.click({ target: { closest: () => ({ dataset: { action, ...extra } }) } });
+    const calls = [];
+    panel.action = (...args) => calls.push(args);
+    click("request-reboot");
+    assert.match(panel.shadowRoot.innerHTML, /role="alertdialog"/);
+    assert.match(panel.shadowRoot.innerHTML, /Sim, reiniciar/);
+    assert.equal(calls.length, 0);
+    click("cancel-reboot");
+    assert.doesNotMatch(panel.shadowRoot.innerHTML, /role="alertdialog"/);
+    click("request-reboot");
+    click("confirm-reboot");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][1], "reboot");
+    assert.equal(calls[0][2].confirmation, "REINICIAR");
+    click("admin-tab", { tab: "diagnostics" });
+    assert.match(panel.shadowRoot.innerHTML, /data-action="diagnostic"/);
+    click("admin-tab", { tab: "wifi" });
+    assert.match(panel.shadowRoot.innerHTML, /Carregar configurações/);
+    assert.doesNotMatch(panel.shadowRoot.innerHTML, /data-action="diagnostic"/);
+    if (model === "AX2") {
+      panel.settings["74657374"] = { guest: { ssid: "Guests", enabled: false } };
+      panel.render();
+      assert.match(panel.shadowRoot.innerHTML, /id="guest-settings"/);
+      assert.match(panel.shadowRoot.innerHTML, /Salvar rede de convidados/);
+    }
+    panel.selected = null;
+    panel.showRebootAll = true;
+    panel.render();
+    assert.match(panel.shadowRoot.innerHTML, /id="reboot-all-form"/);
+    assert.match(panel.shadowRoot.innerHTML, /pattern="REINICIAR TODOS"/);
+  }
+});
+
+test("popup keeps its scroll position after refreshing the selected tab", () => {
+  const panel = fixture();
+  panel.session = "synthetic";
+  panel.expires = Date.now() + 60000;
+  panel.selected = { node: "74657374", name: "Router", model: "AX2", controls_enabled: true };
+  let previous = { scrollTop: 280 };
+  let current;
+  let calls = 0;
+  panel.shadowRoot.querySelector = () => (++calls % 2 ? previous : (current = { scrollTop: 0 }));
+  panel.render();
+  assert.equal(current.scrollTop, 280);
+  previous = current;
+  previous.scrollTop = 440;
+  panel.render();
+  assert.equal(current.scrollTop, 440);
+  panel.shadowRoot.querySelector = () => (current = { scrollTop: 123 });
+  panel.render(true);
+  assert.equal(current.scrollTop, 0);
 });

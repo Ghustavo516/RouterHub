@@ -16,10 +16,24 @@ class BridgeAdminPanel extends HTMLElement {
     this.session = null;
     this.expires = 0;
     this.selected = null;
+    this.adminTab = "information";
+    this.rebootConfirm = false;
     this.notice = "";
     this.loading = false;
+    this.settings = {};
+    this.settingsLoading = {};
+    this.settingsError = {};
+    this.diagnostics = {};
     this.loaded = false;
+    this.formDirty = false;
+    this.showRebootAll = false;
     this.shadowRoot.addEventListener("click", (event) => this.click(event));
+    this.shadowRoot.addEventListener("keydown", (event) => {
+      if (event.target.matches?.(".router-card") && ["Enter", " "].includes(event.key)) {
+        event.preventDefault();
+        this.click(event);
+      }
+    });
     this.shadowRoot.addEventListener("submit", (event) => {
       event.preventDefault();
       this.submit(event);
@@ -28,6 +42,8 @@ class BridgeAdminPanel extends HTMLElement {
       if (event.target.id === "search") {
         this.query = event.target.value;
         this.renderList();
+      } else if (event.target.closest("form")?.id !== "unlock") {
+        this.formDirty = true;
       }
     });
   }
@@ -46,7 +62,7 @@ class BridgeAdminPanel extends HTMLElement {
           this.render();
         });
     }
-    if (!this.shadowRoot.activeElement?.matches("input")) this.render();
+    if (!this.formDirty && !this.shadowRoot.activeElement?.matches("input, select")) this.render();
   }
   get hass() {
     return this._hass;
@@ -79,6 +95,12 @@ class BridgeAdminPanel extends HTMLElement {
       }
     }
     return [...all.values()];
+  }
+  routerDevices(router) {
+    const id =
+      this.entity(`bridge_${router.node}_connected_devices_count`) ||
+      this.entity(`bridge_${router.node}_dhcp_leases_count`);
+    return (this.state(id)?.attributes.devices || []).map((device) => ({ ...device, router }));
   }
   history(router) {
     const id = this.entity(`bridge_${router.node}_history`) || `sensor.bridge_${router.node}_history`;
@@ -271,6 +293,69 @@ class BridgeAdminPanel extends HTMLElement {
     const n = Number(this.value(node, "uptime_seconds"));
     return n > 0 ? `${Math.floor(n / 86400)}d ${Math.floor((n % 86400) / 3600)}h` : "—";
   }
+  infoGroup(title, items) {
+    return html`<section class="info-group"><h3>${esc(title)}</h3><dl>
+      ${items
+        .map(
+          ([label, value]) =>
+            html`<div><dt>${esc(label)}</dt><dd>${esc(value === null || value === undefined || value === "" ? "—" : value)}</dd></div>`,
+        )
+        .join("")}
+    </dl></section>`;
+  }
+  routerInformation(router) {
+    const node = router.node;
+    const history = this.history(router);
+    const settings = this.settings[node] || {};
+    const wifiState = this.state(this.entity(`bridge_${node}_wifi_networks_count`) || `sensor.bridge_${node}_wifi_networks_count`);
+    const names = wifiState?.attributes.wifi_networks || [settings.wifi_2g?.ssid, settings.wifi_5g?.ssid].filter(Boolean);
+    const lastRead = history.collected_at ? new Date(history.collected_at).toLocaleString("pt-BR") : null;
+    const status = this.value(node, "collection_status");
+    return html`<div class="information-grid">
+      ${this.infoGroup("Roteador", [
+        ["Estado", this.online(router) ? "Online" : "Indisponível"],
+        ["Leitura autenticada", status === "ok" ? "Atualizada" : "Pendente"],
+        ["Fabricante", router.brand],
+        ["Modelo", router.model],
+        ["Firmware", this.value(node, "firmware_version")],
+        ["Hardware", this.value(node, "hardware_version")],
+        ["Administração", router.controls_enabled ? "Habilitada" : "Somente leitura"],
+      ])}
+      ${this.infoGroup("Rede", [
+        ["Endereço do roteador", router.host ? `${router.host}:${router.port || 80}` : null],
+        ["IP WAN", this.value(node, "wan_ip_address")],
+        ["Redes Wi-Fi", names.length ? names.join(" · ") : null],
+        ["Convidados", settings.guest ? (settings.guest.enabled ? "Ativa" : "Desativada") : null],
+        ["Clientes conectados", this.value(node, "connected_devices_count")],
+        ["Concessões DHCP", this.value(node, "dhcp_leases_count")],
+      ])}
+      ${this.infoGroup("Atividade", [
+        ["Tempo ligado", this.uptime(node)],
+        ["Última leitura", lastRead],
+        ["Dispositivos conhecidos", history.known_count],
+        ["Aguardando aprovação", history.unapproved_count],
+        ["Operações pendentes", this.operations(router).filter((operation) => operation.status === "pending").length],
+        ["CPU", this.value(node, "cpu_usage_percent") === null ? null : `${this.value(node, "cpu_usage_percent")}%`],
+        ["Memória", this.value(node, "memory_usage_percent") === null ? null : `${this.value(node, "memory_usage_percent")}%`],
+      ])}
+    </div>`;
+  }
+  async loadSettings(router) {
+    if (!this.hass?.fetchWithAuth || this.settingsLoading[router.node]) return;
+    this.settingsLoading[router.node] = true;
+    this.settingsError[router.node] = "";
+    this.render();
+    try {
+      const result = await this.api("action", { node: router.node, action: "read_settings", parameters: {} });
+      if (!result.success || !result.data) throw new Error("O roteador não retornou as configurações.");
+      this.settings[router.node] = result.data;
+    } catch (error) {
+      this.settingsError[router.node] = error.message;
+    } finally {
+      delete this.settingsLoading[router.node];
+      if (!this.formDirty) this.render();
+    }
+  }
   async api(path, body) {
     const response = await this.hass.fetchWithAuth(`/api/bridge_admin/${path}`, {
       method: "POST",
@@ -304,8 +389,61 @@ class BridgeAdminPanel extends HTMLElement {
       this.render();
       return;
     }
+    if (form.id === "reboot-all-form") {
+      const router = this.routers()[0];
+      if (router) await this.action(router, "reboot_all", { confirmation: data.get("confirmation") });
+      this.showRebootAll = false;
+      this.render();
+      return;
+    }
     const d = this.selected;
     if (!d) return;
+    const router = d.router || d;
+    if (form.id === "dns-form") await this.action(router, "diagnostics", { kind: "dns", name: data.get("name") });
+    if (form.id === "wifi-settings") {
+      const settings = {};
+      for (const [key, value] of data.entries()) {
+        settings[key] = ["enabled", "hidden"].includes(key)
+          ? value === "on"
+          : key === "channel" && value !== "auto"
+            ? Number(value)
+            : value;
+      }
+      await this.action(router, "configure_wifi", { band: form.dataset.band, settings });
+    }
+    if (form.id === "dhcp-settings") {
+      const settings = {};
+      for (const [key, value] of data.entries())
+        settings[key] = key === "enabled" ? value === "on" : key === "lease_minutes" ? Number(value) : value;
+      await this.action(router, "configure_dhcp", { settings });
+    }
+    if (form.id === "guest-settings") {
+      const parameters = { ssid: data.get("ssid"), enabled: data.get("enabled") === "on" };
+      if (data.get("password")) parameters.password = data.get("password");
+      await this.action(router, "configure_guest_network", parameters);
+    }
+    if (form.id === "schedule-form") {
+      const operations = {
+        guest_on: ["set_guest_network", { enabled: true }],
+        guest_off: ["set_guest_network", { enabled: false }],
+        wifi_on: ["set_wifi_enabled", { enabled: true }],
+        wifi_off: ["set_wifi_enabled", { enabled: false }],
+        block: ["block_device", { mac: d.mac_address }],
+        unblock: ["unblock_device", { mac: d.mac_address }],
+      };
+      const operation = operations[data.get("operation")];
+      const when = new Date(data.get("when"));
+      if (!operation || Number.isNaN(when.getTime())) {
+        this.notice = "Informe a operação e uma data válida.";
+        this.render();
+        return;
+      }
+      await this.action(router, "create_schedule", {
+        action: operation[0],
+        parameters: operation[1],
+        execute_at: when.toISOString(),
+      });
+    }
     if (form.id === "name-form")
       await this.action(d.router, "rename_device", { mac: d.mac_address, name: data.get("name") });
     if (form.id === "bandwidth-form")
@@ -323,7 +461,10 @@ class BridgeAdminPanel extends HTMLElement {
   }
   async action(router, action, parameters = {}) {
     if (this.loading) return;
-    if (!["refresh", "approve_device"].includes(action) && !router.controls_enabled) {
+    if (
+      !["refresh", "approve_device", "read_settings", "diagnostics", "cancel_schedule"].includes(action) &&
+      !router.controls_enabled
+    ) {
       this.notice = "Os controles deste roteador estão bloqueados na configuração do Bridge.";
       this.render();
       return;
@@ -333,17 +474,81 @@ class BridgeAdminPanel extends HTMLElement {
     this.render();
     try {
       const result = await this.api("action", { node: router.node, action, parameters });
-      this.notice = result.success ? "Operação confirmada pelo Bridge." : "A operação não foi confirmada.";
+      if (action === "read_settings") this.settings[router.node] = result.data;
+      if (action === "set_guest_network" && result.success && this.settings[router.node]?.guest)
+        this.settings[router.node].guest.enabled = parameters.enabled;
+      if (action === "configure_guest_network" && result.success && this.settings[router.node]?.guest) {
+        this.settings[router.node].guest.enabled = parameters.enabled;
+        this.settings[router.node].guest.ssid = parameters.ssid;
+      }
+      if (["configure_wifi", "configure_dhcp"].includes(action) && result.success && this.settings[router.node]) {
+        const section = action === "configure_wifi" ? `wifi_${parameters.band}` : "dhcp";
+        this.settings[router.node][section] = {
+          ...this.settings[router.node][section],
+          ...Object.fromEntries(
+            Object.entries(parameters.settings).map(([key, value]) => [
+              key,
+              typeof value === "boolean" ? (value ? "on" : "off") : String(value),
+            ]),
+          ),
+        };
+      }
+      this.formDirty = false;
+      if (
+        action === "rename_wifi_network" &&
+        /^ax2$/i.test(router.model) &&
+        result.success &&
+        this.settings[router.node]
+      )
+        for (const band of ["wifi_2g", "wifi_5g"])
+          if (this.settings[router.node][band]) this.settings[router.node][band].ssid = parameters.ssid;
+      if (action === "diagnostics") this.diagnostics[router.node] = result.data;
+      this.notice =
+        (action === "configure_guest_network" && result.success
+          ? "O AX2 aceitou a configuração; nome e estado foram relidos. A senha não pode ser relida pelo Bridge."
+          : result.data?.message) ||
+        (action === "create_schedule"
+          ? "Agendamento salvo."
+          : result.success
+            ? "Operação confirmada pelo Bridge."
+            : "A operação não foi confirmada.");
     } catch (error) {
       this.notice = error.message;
     }
     this.loading = false;
+    if (action === "reboot") this.rebootConfirm = false;
     this.render();
   }
   click(event) {
     const el = event.target.closest("[data-action]");
     if (!el) return;
     const action = el.dataset.action;
+    if (action === "show-reboot-all") {
+      this.showRebootAll = !this.showRebootAll;
+      this.render();
+      return;
+    }
+    if (action === "admin-tab") {
+      this.adminTab = el.dataset.tab;
+      this.formDirty = false;
+      this.render(true);
+      return;
+    }
+    if (action === "request-reboot") {
+      this.rebootConfirm = true;
+      this.render();
+      return;
+    }
+    if (action === "cancel-reboot") {
+      this.rebootConfirm = false;
+      this.render();
+      return;
+    }
+    if (action === "confirm-reboot") {
+      const router = this.selected?.router || this.selected;
+      if (router && !this.selected?.mac_address) this.action(router, "reboot", { confirmation: "REINICIAR" });
+      return;
+    }
     if (action === "export") {
       this.exportHistory(el.dataset.format);
       return;
@@ -361,6 +566,7 @@ class BridgeAdminPanel extends HTMLElement {
       this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true }));
       return;
     }
+    if (["nav", "close", "router", "device", "lock"].includes(action)) this.formDirty = false;
     if (action === "nav") {
       this.view = el.dataset.view;
       this.selected = null;
@@ -377,20 +583,27 @@ class BridgeAdminPanel extends HTMLElement {
     }
     if (action === "close") {
       this.selected = null;
+      this.rebootConfirm = false;
       this.render();
       return;
     }
     if (action === "device") {
-      this.selected = this.devices().find((d) => d.mac_address === el.dataset.mac);
+      const source = this.routers().find((r) => r.node === el.dataset.node);
+      this.selected = (source ? this.routerDevices(source) : this.devices()).find((d) => d.mac_address === el.dataset.mac);
       this.render();
       return;
     }
     const router = this.routers().find((r) => r.node === el.dataset.node) || this.selected?.router;
     if (!router) return;
     if (action === "refresh") this.action(router, "refresh");
+    if (action === "read-settings") this.action(router, "read_settings");
+    if (action === "diagnostic") this.action(router, "diagnostics", { kind: el.dataset.kind });
+    if (action === "cancel-schedule") this.action(router, "cancel_schedule", { id: el.dataset.id });
     if (action === "router") {
       this.selected = router;
+      this.adminTab = "information";
       this.render();
+      void this.loadSettings(router);
     }
     if (action === "block" && this.selected?.mac_address)
       this.action(router, this.selected.blocked ? "unblock_device" : "block_device", {
@@ -405,7 +618,7 @@ class BridgeAdminPanel extends HTMLElement {
     const online = this.online(router),
       node = router.node;
     const count = this.value(node, "connected_devices_count") ?? this.value(node, "dhcp_leases_count");
-    return html`<article class="router-card">
+    return html`<article class="router-card" data-action="router" data-node="${esc(node)}" role="button" tabindex="0">
       <div class="card-top">
         <div class="router-symbol">${icon("router-wireless")}</div>
         <span class="pill ${online ? "green" : "amber"}"><i></i>${online ? "Online" : "Indisponível"}</span>
@@ -419,6 +632,14 @@ class BridgeAdminPanel extends HTMLElement {
         </div>
         <div><strong>${this.uptime(node)}</strong><span>tempo ligado</span></div>
       </div>
+      ${this.operations(router).some((operation) => operation.action === "reboot")
+        ? html`<p class="muted">
+            Reinicialização:
+            ${esc(
+              this.operationStatus(this.operations(router).find((operation) => operation.action === "reboot").status),
+            )}
+          </p>`
+        : ""}
       <div class="card-bottom">
         <span class="lock-label">${this.controlLabel(router)}</span>
         <button class="plain" data-action="router" data-node="${esc(node)}">
@@ -488,6 +709,295 @@ class BridgeAdminPanel extends HTMLElement {
     const body = this.shadowRoot.querySelector("tbody");
     if (body) body.innerHTML = this.tableRows();
   }
+  options(values, selected) {
+    return values
+      .map(
+        ([value, label]) =>
+          html`<option value="${esc(value)}" ${String(value) === String(selected) ? "selected" : ""}>
+            ${esc(label)}
+          </option>`,
+      )
+      .join("");
+  }
+  settingsForms(router, disabled, section = "wifi") {
+    const sections = this.settings[router.node];
+    if (!sections) return "";
+    let markup = "";
+    for (const band of section === "wifi" ? ["2g", "5g"] : []) {
+      const wifi = sections[`wifi_${band}`];
+      if (!wifi) continue;
+      markup += html`<form id="wifi-settings" data-band="${band}" class="action-section">
+        <h4>Wi-Fi ${band === "2g" ? "2,4 GHz" : "5 GHz"}</h4>
+        ${"ssid" in wifi
+          ? html`<label>Nome da rede</label><input name="ssid" value="${esc(wifi.ssid)}" required ${disabled} />`
+          : ""}
+        ${[
+          ["enabled", "Rede habilitada"],
+          ["hidden", "Ocultar SSID"],
+        ]
+          .map(([key, label]) =>
+            key in wifi
+              ? html`<label>${label}</label
+                  ><select name="${key}" ${disabled}>
+                    ${this.options(
+                      [
+                        ["on", "Sim"],
+                        ["off", "Não"],
+                      ],
+                      wifi[key],
+                    )}
+                  </select>`
+              : "",
+          )
+          .join("")}
+        ${"channel" in wifi
+          ? html`<label>Canal (auto ou número)</label
+              ><input name="channel" value="${esc(wifi.channel)}" required ${disabled} />`
+          : ""}
+        ${"width" in wifi
+          ? html`<label>Largura do canal</label
+              ><select name="width" ${disabled}>
+                ${this.options(
+                  [
+                    ["auto", "Automática"],
+                    ["20", "20 MHz"],
+                    ["40", "40 MHz"],
+                    ...(band === "5g" ? [["80", "80 MHz"]] : []),
+                  ],
+                  wifi.width,
+                )}
+              </select>`
+          : ""}
+        ${"power" in wifi
+          ? html`<label>Potência</label
+              ><select name="power" ${disabled}>
+                ${this.options(
+                  [
+                    ["low", "Baixa"],
+                    ["middle", "Média"],
+                    ["high", "Alta"],
+                  ],
+                  wifi.power,
+                )}
+              </select>`
+          : ""}
+        <p>Alterações podem desconectar os clientes desta banda. A senha atual será preservada.</p>
+        <button type="submit" ${disabled}>Aplicar nesta banda</button>
+      </form>`;
+    }
+    if (section === "wifi" && /^ax2$/i.test(router.model))
+      markup += html`<form id="ssid-form" class="action-section">
+        <h4>Nome compartilhado das bandas</h4>
+        <p>Aplica o mesmo nome em 2,4 e 5 GHz, preservando as senhas existentes.</p>
+        <label>Nome da rede nas duas bandas</label
+        ><input name="ssid" required maxlength="32" value="${esc(sections.wifi_2g?.ssid || "")}" ${disabled} />
+        <button type="submit" ${disabled}>Renomear as duas bandas</button>
+      </form>`;
+    const dhcp = sections.dhcp;
+    if (dhcp && ["dhcp", "dns"].includes(section))
+      markup += html`<form id="dhcp-settings" class="action-section">
+        <h4>${section === "dns" ? "DNS do servidor DHCP" : "Servidor DHCP"}</h4>
+        ${section === "dhcp" && "enabled" in dhcp
+          ? html`<label>Servidor habilitado</label
+              ><select name="enabled" ${disabled}>
+                ${this.options(
+                  [
+                    ["on", "Sim"],
+                    ["off", "Não"],
+                  ],
+                  dhcp.enabled,
+                )}
+              </select>`
+          : ""}
+        ${[
+          ...(section === "dhcp"
+            ? [
+                ["start", "Início da faixa"],
+                ["end", "Fim da faixa"],
+                ["lease_minutes", "Concessão em minutos"],
+                ["gateway", "Gateway"],
+              ]
+            : [
+                ["dns_primary", "DNS primário"],
+                ["dns_secondary", "DNS secundário"],
+              ]),
+        ]
+          .map(([key, label]) =>
+            key in dhcp
+              ? html`<label>${label}</label
+                  ><input
+                    name="${key}"
+                    type="${key === "lease_minutes" ? "number" : "text"}"
+                    value="${esc(dhcp[key])}"
+                    ${disabled}
+                  />`
+              : "",
+          )
+          .join("")}
+        <p>Uma configuração incorreta pode interromper a distribuição de endereços na rede.</p>
+        <button type="submit" ${disabled}>Aplicar DHCP e DNS</button>
+      </form>`;
+    return markup || '<div class="info-box">Estas seções não estão disponíveis no modo atual do roteador.</div>';
+  }
+  operationStatus(status) {
+    return (
+      {
+        pending: "Pendente",
+        running: "Em execução",
+        cancelled: "Cancelada",
+        expired: "Expirada",
+        accepted: "Solicitada; aguardando retorno",
+        unconfirmed: "Retorno não confirmado",
+        succeeded: "Confirmada",
+        failed: "Falhou",
+        interrupted: "Interrompida",
+      }[status] || status
+    );
+  }
+  rebootGroup() {
+    if (!this.showRebootAll) return "";
+    const disabled = this.loading || this.routers().some((r) => !r.controls_enabled) ? "disabled" : "";
+    return html`<form id="reboot-all-form" class="info-box reboot-group">
+      <div>
+        <h2>Reiniciar todos os roteadores</h2>
+        <p>
+          Interrompe as conexões dos equipamentos cadastrados. As solicitações são enviadas em sequência.
+          O cadastro principal fica por último.
+        </p>
+        <label>Digite REINICIAR TODOS para confirmar</label>
+        <input name="confirmation" pattern="REINICIAR TODOS" required ${disabled} />
+        <button class="danger" type="submit" ${disabled}>Confirmar reinicialização de todos</button>
+      </div>
+    </form>`;
+  }
+  operations(router) {
+    const id = this.entity(`bridge_${router.node}_operations`) || `sensor.bridge_${router.node}_operations`;
+    return this.state(id)?.attributes.operations || [];
+  }
+  administration(d, section = "information") {
+    const router = d.router || d;
+    const disabled = router.controls_enabled && !this.loading ? "" : "disabled";
+    const c60 = /c60/i.test(router.model),
+      wr = /wr849n/i.test(router.model);
+    const choices =
+      d.mac_address && /^ax2$/i.test(router.model)
+        ? [
+            ["block", "Bloquear dispositivo"],
+            ["unblock", "Liberar dispositivo"],
+          ]
+        : !d.mac_address && (c60 || /^ax2$/i.test(router.model))
+          ? [
+              ["guest_on", "Ativar convidados"],
+              ["guest_off", "Desativar convidados"],
+            ]
+          : !d.mac_address && wr
+            ? [
+                ["wifi_on", "Ligar Wi-Fi"],
+                ["wifi_off", "Desligar Wi-Fi"],
+              ]
+            : [];
+    let markup = "";
+    if (!d.mac_address && section === "diagnostics") {
+      markup += html`<section class="action-section">
+        <h4>Diagnóstico do roteador</h4>
+        <div class="button-row">
+          ${[
+            ["tcp", "Latência TCP"],
+            ["ping", "Ping"],
+            ["traceroute", "Traceroute"],
+            ["dns", "DNS"],
+          ]
+            .map(
+              ([key, label]) =>
+                html`<button
+                  data-action="diagnostic"
+                  data-node="${router.node}"
+                  data-kind="${key}"
+                  ${this.loading ? "disabled" : ""}
+                >
+                  ${label}
+                </button>`,
+            )
+            .join("")}
+        </div>
+      </section>`;
+      markup += html`<form id="dns-form">
+        <label>Resolver domínio no servidor Bridge</label>
+        <input name="name" placeholder="example.com" required maxlength="253" />
+        <button type="submit" ${this.loading ? "disabled" : ""}>Consultar DNS</button>
+      </form>`;
+      const result = this.diagnostics[router.node];
+      if (result)
+        markup += html`<pre class="diagnostic-output">
+${esc(
+            result.output ||
+              `Média: ${result.average_ms ?? "—"} ms\nVariação: ${result.variation_ms ?? "—"} ms\n` +
+                `Conexões que falharam: ${result.failed_percent}%\n${result.scope}`,
+          )}</pre
+        >`;
+    }
+    if (!d.mac_address && ["wifi", "dhcp", "dns"].includes(section))
+      markup += this.settingsLoading[router.node]
+        ? html`<p class="muted">Lendo configurações do roteador…</p>`
+        : this.settingsError[router.node]
+          ? html`<div class="info-box">${esc(this.settingsError[router.node])}</div>`
+          : this.settingsForms(router, disabled, section);
+    if (choices.length && (section === "automation" || d.mac_address))
+      markup += html`<form id="schedule-form" class="action-section">
+        <h4>Agendar operação</h4>
+        <label>Operação</label
+        ><select name="operation" ${disabled}>
+          ${this.options(choices, choices[0][0])}
+        </select>
+        <label>Data e hora neste dispositivo</label><input name="when" type="datetime-local" required ${disabled} />
+        <p>Execução única, entre um minuto e 30 dias no futuro. Não haverá repetição automática.</p>
+        <button type="submit" ${disabled}>Agendar</button>
+      </form>`;
+    const operations = this.operations(router);
+    if (operations.length && section === "automation")
+      markup += html`<section class="action-section">
+        <h4>Operações deste roteador</h4>
+        ${operations
+          .map(
+            (op) =>
+              html`<div class="scheduled-operation">
+                <b
+                  >${esc(
+                    {
+                      set_wifi_enabled: "Rádio Wi-Fi",
+                      set_guest_network: "Rede de convidados",
+                      block_device: "Bloquear cliente",
+                      unblock_device: "Liberar cliente",
+                      limit_bandwidth: "Limitar banda",
+                      reboot: "Reinicialização",
+                    }[op.action] || op.action,
+                  )}</b
+                ><small
+                  >${typeof op.parameters?.enabled === "boolean"
+                    ? op.parameters.enabled
+                      ? "Ativar · "
+                      : "Desativar · "
+                    : ""}
+                  ${esc(op.parameters?.mac || "")} ${this.date(op.execute_at)} ·
+                  ${esc(this.operationStatus(op.status))}</small
+                >
+                ${op.status === "pending"
+                  ? html`<button
+                      data-action="cancel-schedule"
+                      data-node="${router.node}"
+                      data-id="${esc(op.id)}"
+                      ${this.loading ? "disabled" : ""}
+                    >
+                      Cancelar
+                    </button>`
+                  : ""}
+                <p>${esc(op.detail || "")}</p>
+              </div>`,
+          )
+          .join("")}
+      </section>`;
+    return markup;
+  }
   drawer() {
     const d = this.selected;
     if (!d) return "";
@@ -495,30 +1005,66 @@ class BridgeAdminPanel extends HTMLElement {
       enabled = router.controls_enabled && !this.loading,
       disabled = enabled ? "" : "disabled";
     let content = "";
-    if (!d.mac_address) {
-      content = html`<div class="detail-grid">
-          <div><label>Modelo</label><b>${esc(router.model)}</b></div>
-          <div><label>Estado</label><b>${this.online(router) ? "Online" : "Indisponível"}</b></div>
-          <div><label>IP WAN</label><b>${this.format(this.value(router.node, "wan_ip_address"))}</b></div>
-          <div><label>Tempo ligado</label><b>${this.uptime(router.node)}</b></div>
-        </div>
+    if (!d.mac_address && this.adminTab === "information") {
+      content = html`${this.routerInformation(router)}
         ${this.value(router.node, "collection_status") === "pending"
           ? html`<div class="info-box">
               O roteador responde na rede, mas a leitura autenticada está pendente. Os controles dependem desse acesso.
             </div>`
           : ""}
-        <button class="primary full" data-action="refresh" data-node="${router.node}" ${this.loading ? "disabled" : ""}>
-          ${icon("refresh")} Atualizar dados
+        <button class="plain" data-action="refresh" data-node="${router.node}" ${this.loading ? "disabled" : ""}>
+          ${icon("refresh")} Atualizar
         </button>`;
-      if (/c60/i.test(router.model))
+    }
+    if (!d.mac_address && this.adminTab === "wifi") {
+      if (/c60/i.test(router.model) || /^ax2$/i.test(router.model))
         content += html`<section class="action-section">
           <h4>Rede de convidados</h4>
-          <p>Ative ou desative a rede de visitantes.</p>
+          <p>
+            Ative ou desative a rede de visitantes.
+            ${this.settings[router.node]?.guest
+              ? `Estado atual: ${this.settings[router.node].guest.enabled ? "ativa" : "desativada"}.`
+              : ""}
+          </p>
           <div class="button-row">
             <button ${disabled} data-action="guest" data-node="${router.node}" data-enabled="true">Ativar</button
             ><button ${disabled} data-action="guest" data-node="${router.node}" data-enabled="false">Desativar</button>
           </div>
         </section>`;
+      if (/^ax2$/i.test(router.model) && this.settings[router.node]?.guest?.ssid)
+        content += html`<form id="guest-settings" class="action-section">
+          <h4>Configurar rede de convidados</h4>
+          <label>Nome da rede</label>
+          <input
+            name="ssid"
+            value="${esc(this.settings[router.node].guest.ssid)}"
+            maxlength="32"
+            required
+            ${disabled}
+          />
+          <label>Senha nova</label>
+          <input
+            name="password"
+            type="password"
+            minlength="8"
+            maxlength="63"
+            autocomplete="new-password"
+            placeholder="Deixe vazio para preservar a senha atual"
+            ${disabled}
+          />
+          <label>Estado após salvar</label>
+          <select name="enabled" ${disabled}>
+            ${this.options(
+              [
+                ["on", "Ativa"],
+                ["off", "Desativada"],
+              ],
+              this.settings[router.node].guest.enabled ? "on" : "off",
+            )}
+          </select>
+          <p>O mesmo nome e a mesma senha serão usados em 2,4 e 5 GHz.</p>
+          <button type="submit" ${disabled}>Salvar rede de convidados</button>
+        </form>`;
       if (/wr849n/i.test(router.model))
         content += html`<section class="action-section">
           <h4>Rádio Wi-Fi</h4>
@@ -538,24 +1084,31 @@ class BridgeAdminPanel extends HTMLElement {
             </button>
           </form>
         </section>`;
-      const clients = this.devices().filter((client) => client.memberships.includes(router.name));
-      content += html`<section class="action-section">
-        <h4>Dispositivos neste roteador <span class="muted">${clients.length}</span></h4>
+    }
+    if (!d.mac_address && this.adminTab === "devices") {
+      const clients = this.routerDevices(router);
+      content += html`<section class="device-section">
+        <h3>Clientes deste roteador <span class="muted">${clients.length}</span></h3>
+        <p class="muted">${this.value(router.node, "connected_devices_count") === null
+          ? "Concessões DHCP observadas; a presença online não é confirmada por este aparelho."
+          : "Clientes informados pelo roteador na última leitura."}</p>
         <div class="client-list">
           ${clients
             .map(
               (client) =>
-                html`<button class="client-row" data-action="device" data-mac="${esc(client.mac_address)}">
+                html`<button class="client-row" data-action="device" data-node="${esc(router.node)}"
+                  data-mac="${esc(client.mac_address)}">
                   <span
                     ><b>${esc(client.name || client.mac_address)}</b>
-                    <small>${esc(client.ip_address || "Sem endereço IP")}</small></span
+                    <small>${esc(client.ip_address || "Sem endereço IP")} · ${esc(client.mac_address)}</small></span
                   >${icon("chevron-right")}
                 </button>`,
             )
             .join("") || '<p class="muted">Inventário ainda não disponível.</p>'}
         </div>
       </section>`;
-    } else {
+    }
+    if (d.mac_address) {
       content = html`<div class="detail-grid">
           <div><label>Endereço IP</label><b class="mono">${esc(d.ip_address || "—")}</b></div>
           <div><label>Roteador</label><b>${esc(router.name)}</b></div>
@@ -633,19 +1186,75 @@ class BridgeAdminPanel extends HTMLElement {
           Os controles deste cliente dependem das funções expostas pelo firmware do roteador.
         </div>`;
     }
+    const tabs = [
+      ["information", "Informação"],
+      ["wifi", "Wi-Fi"],
+      ["dhcp", "DHCP"],
+      ["dns", "DNS"],
+      ["devices", "Dispositivos"],
+      ["diagnostics", "Diagnóstico do roteador"],
+      ["automation", "Automações"],
+    ];
     return html`<div class="scrim" data-action="close"></div>
-      <aside class="drawer">
-        <header>
-          <div class="eyebrow">ADMINISTRAÇÃO</div>
-          <button class="icon-button" data-action="close">${icon("close")}</button>
+      <section class="admin-dialog" role="dialog" aria-modal="true" aria-label="Administrar ${esc(router.name)}">
+        <header class="admin-header">
+          <button class="icon-button" data-action="close" aria-label="Fechar">${icon("close")}</button>
+          <div>
+            <h2>${esc(d.name || router.name || d.mac_address)}</h2>
+            <p class="muted">${esc(d.mac_address ? "Dispositivo da rede" : router.model)}</p>
+          </div>
+          ${!d.mac_address
+            ? html`<button class="danger admin-reboot" data-action="request-reboot" ${disabled}>
+                Solicitar reiniciar
+              </button>`
+            : ""}
         </header>
-        <h2>${esc(d.name || router.name || d.mac_address)}</h2>
-        <p class="muted">${esc(d.mac_address ? "Dispositivo da rede" : router.model)}</p>
-        ${this.lockNotice(router)}${content}
-      </aside>`;
+        ${!d.mac_address
+          ? html`<nav class="admin-tabs" aria-label="Áreas do roteador">
+              ${tabs
+                .map(
+                  ([key, label]) =>
+                    html`<button
+                      data-action="admin-tab"
+                      data-tab="${key}"
+                      class="${this.adminTab === key ? "active" : ""}"
+                      aria-current="${this.adminTab === key ? "page" : "false"}"
+                    >
+                      ${label}
+                    </button>`,
+                )
+                .join("")}
+            </nav>`
+          : ""}
+        <div class="admin-body" data-scroll-area>
+          ${d.mac_address
+            ? html`<button class="plain" data-action="router" data-node="${esc(router.node)}">
+                ${icon("arrow-left")} ${esc(router.name)}
+              </button>`
+            : ""}
+          ${this.lockNotice(router)}${content}${this.administration(d, this.adminTab)}
+        </div>
+      </section>
+      ${this.rebootConfirm
+        ? html`<div class="confirm-scrim"></div>
+            <section class="confirm-dialog" role="alertdialog" aria-modal="true"
+              aria-label="Confirmar reinicialização">
+              <h2>Reiniciar ${esc(router.name)}?</h2>
+              <p>Os dispositivos vão perder a conexão durante o reinício. As configurações serão preservadas.</p>
+              <div class="button-row">
+                <button data-action="cancel-reboot" ${this.loading ? "disabled" : ""}>Não</button>
+                <button class="danger" data-action="confirm-reboot" ${this.loading ? "disabled" : ""}>
+                  Sim, reiniciar
+                </button>
+              </div>
+            </section>`
+        : ""}`;
   }
-  render() {
+  render(resetDialogScroll = false) {
     if (!this.hass) return;
+    const previousScroll = resetDialogScroll
+      ? 0
+      : this.shadowRoot.querySelector?.("[data-scroll-area]")?.scrollTop || 0;
     const locked = !this.session || this.expires < Date.now(),
       routers = this.routers(),
       devices = this.devices();
@@ -711,8 +1320,16 @@ class BridgeAdminPanel extends HTMLElement {
           ${this.view === "routers"
             ? html`<section class="section-head">
                   <h2>Equipamentos <span>${routers.length}</span></h2>
+                  <button
+                    class="danger"
+                    data-action="show-reboot-all"
+                    ${!routers.length || this.loading ? "disabled" : ""}
+                  >
+                    Reiniciar todos
+                  </button>
                   <p>Abra um roteador para acessar os controles e os clientes.</p>
                 </section>
+                ${this.rebootGroup()}
                 <section class="router-grid">
                   ${routers.map((r) => this.routerCard(r)).join("") || this.emptyRouters()}
                 </section>`
@@ -757,9 +1374,47 @@ class BridgeAdminPanel extends HTMLElement {
     this.shadowRoot.innerHTML = html`<style>
         ${STYLE}</style
       >${markup}`;
+    const body = this.shadowRoot.querySelector?.("[data-scroll-area]");
+    if (body) body.scrollTop = previousScroll;
   }
 }
 const STYLE = css`
+  .reboot-group {
+    margin-bottom: 20px;
+  }
+  .reboot-group label {
+    margin-top: 16px;
+  }
+  .reboot-group button {
+    margin-top: 12px;
+  }
+
+  select {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #2b3853;
+    border-radius: 6px;
+    background: #141e30;
+    color: #dce4f3;
+    font: inherit;
+    margin-bottom: 12px;
+  }
+  .diagnostic-output {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    margin-top: 16px;
+  }
+  .scheduled-operation {
+    border-bottom: 1px solid #26314a;
+    padding: 12px 0;
+  }
+  .scheduled-operation small {
+    display: block;
+    color: #99a8bf;
+    margin: 6px 0;
+  }
+
   .activity {
     margin-top: 24px;
   }
@@ -1339,31 +1994,97 @@ const STYLE = css`
     z-index: 20;
     backdrop-filter: blur(2px);
   }
-  .drawer {
+  .admin-dialog {
     position: fixed;
-    right: 0;
-    top: 0;
-    height: 100vh;
-    width: 450px;
-    max-width: 95vw;
+    inset: 4vh auto auto 50%;
+    transform: translateX(-50%);
+    width: min(1100px, calc(100vw - 40px));
+    height: min(860px, 92vh);
     background: #141e30;
     z-index: 21;
-    padding: 30px;
-    overflow-y: auto;
-    box-shadow: -15px 0 60px #00000055;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid #344361;
+    border-radius: 18px;
+    box-shadow: 0 24px 80px #00000099;
+    overflow: hidden;
   }
-  .drawer header {
+  .admin-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 20px;
+    padding: 22px 28px 16px;
   }
-  .drawer h2 {
+  .admin-header h2 {
     font-size: 24px;
-    margin-top: 15px;
+    margin: 5px 0;
   }
-  .drawer > .muted {
-    margin: 7px 0 25px;
+  .admin-header .muted {
+    margin: 0;
     font-size: 12px;
+  }
+  .admin-header-actions {
+    display: flex;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .admin-tabs {
+    display: flex;
+    gap: 3px;
+    padding: 0 22px;
+    overflow-x: auto;
+    border-bottom: 1px solid #344361;
+    flex-shrink: 0;
+  }
+  .admin-tabs button {
+    border: 0;
+    border-radius: 7px 7px 0 0;
+    background: transparent;
+    color: #a6b4c9;
+    white-space: nowrap;
+    padding: 13px 12px;
+  }
+  .admin-tabs button.active {
+    color: #dcecff;
+    background: #21446a;
+    box-shadow: inset 0 -2px #4f9dff;
+  }
+  .admin-body {
+    flex: 1;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 24px 30px 40px;
+  }
+  .admin-body > .action-section,
+  .admin-body > form.action-section {
+    max-width: 820px;
+  }
+  .confirm-scrim {
+    position: fixed;
+    inset: 0;
+    background: #030712bb;
+    z-index: 22;
+  }
+  .confirm-dialog {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 23;
+    width: min(420px, calc(100vw - 32px));
+    background: #1a263b;
+    border: 1px solid #40516d;
+    border-radius: 15px;
+    padding: 28px;
+    box-shadow: 0 20px 70px #000a;
+  }
+  .confirm-dialog h2 {
+    margin-top: 0;
+  }
+  .confirm-dialog p {
+    color: #b9c5d7;
+    line-height: 1.5;
   }
   .detail-grid {
     display: grid;
@@ -1374,7 +2095,7 @@ const STYLE = css`
   .detail-grid b {
     font-size: 12px;
   }
-  .drawer > p.mono {
+  .admin-body > p.mono {
     margin-bottom: 20px;
   }
   .action-section {
@@ -1528,8 +2249,38 @@ const STYLE = css`
     th {
       padding: 13px 15px;
     }
-    .drawer {
-      padding: 24px;
+    .admin-dialog {
+      inset: 0;
+      transform: none;
+      width: 100vw;
+      height: 100dvh;
+      border-radius: 0;
+    }
+    .admin-header {
+      align-items: flex-start;
+      padding: 16px;
+    }
+    .admin-header h2 {
+      font-size: 19px;
+    }
+    .admin-header-actions {
+      gap: 4px;
+    }
+    .admin-header-actions .danger {
+      font-size: 11px;
+      padding: 8px;
+    }
+    .admin-tabs {
+      padding: 0 10px;
+    }
+    .admin-body {
+      padding: 18px 16px 28px;
+    }
+    .admin-body .button-row {
+      flex-wrap: wrap;
+    }
+    .admin-body .button-row button {
+      flex: 1 1 130px;
     }
     .gate-card {
       padding: 28px;
@@ -1540,10 +2291,6 @@ const STYLE = css`
   }
 
   @media (max-width: 700px) {
-    .drawer {
-      width: 100vw;
-      max-width: 100vw;
-    }
     .top-actions button {
       min-height: 44px;
     }
@@ -1606,7 +2353,7 @@ const STYLE = css`
       font-size: 10px;
     }
     .action-section button,
-    .drawer input {
+    .admin-body input {
       min-height: 46px;
     }
     .gate {

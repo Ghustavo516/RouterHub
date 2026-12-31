@@ -8,7 +8,21 @@ from bridge.infraestructure.adapters.routers.http_client import RouterHttpClient
 READS = {
     "IGD_DEV_INFO": (1, ("modelName", "upTime", "softwareVersion", "hardwareVersion")),
     "LAN_HOST_ENTRY": (5, ("MACAddress", "hostName", "IPAddress", "leaseTimeRemaining")),
-    "LAN_WLAN": (5, ("SSID", "status", "BSSID", "channel", "Enable", "X_TP_Band")),
+    "LAN_WLAN": (
+        5,
+        (
+            "SSID",
+            "status",
+            "BSSID",
+            "Channel",
+            "Enable",
+            "X_TP_Band",
+            "AutoChannelEnable",
+            "SSIDAdvertisementEnabled",
+            "PossibleChannels",
+            "X_TP_Bandwidth",
+        ),
+    ),
     "WAN_IP_CONN": (5, ("externalIPAddress", "connectionStatus")),
 }
 

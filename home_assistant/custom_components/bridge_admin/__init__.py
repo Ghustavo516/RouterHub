@@ -16,6 +16,14 @@ from homeassistant.core import callback
 
 DOMAIN = "bridge_admin"
 ACTIONS = {
+    "reboot_all",
+    "read_settings",
+    "configure_wifi",
+    "configure_dhcp",
+    "reboot",
+    "diagnostics",
+    "create_schedule",
+    "cancel_schedule",
     "approve_device",
     "refresh",
     "block_device",
@@ -26,6 +34,7 @@ ACTIONS = {
     "update_ip_reservation",
     "remove_ip_reservation",
     "set_guest_network",
+    "configure_guest_network",
     "set_wifi_enabled",
     "rename_wifi_network",
 }

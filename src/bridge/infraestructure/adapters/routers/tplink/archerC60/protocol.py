@@ -22,6 +22,7 @@ from bridge.domain.execeptions.router_error import RouterAuthenticationError as 
 from bridge.domain.execeptions.router_error import RouterProtocolError as TPLinkProtocolError
 from bridge.domain.models.router import Router
 from bridge.infraestructure.adapters.routers.http_client import RouterHttpClient
+from bridge.infraestructure.adapters.routers.tplink.archerC60.settings import SECTIONS, WRITE_FIELDS
 from bridge.infraestructure.adapters.routers.tplink.cloud_auth import get_token
 
 
@@ -99,7 +100,11 @@ class TPLinkLuciSession:
                 and set(data) in ({"operation", "password"}, {"operation", "token"})
             )
         else:
-            paths = {"/admin/status?form=all", "/admin/wireless?form=guest&form=guest_2g&form=guest_5g"}
+            paths = {
+                *SECTIONS.values(),
+                "/admin/status?form=all",
+                "/admin/wireless?form=guest&form=guest_2g&form=guest_5g",
+            }
             allowed = path in paths and data == {"operation": "read"}
             if data.get("operation") == "write":
                 allowed = (
@@ -118,6 +123,10 @@ class TPLinkLuciSession:
                         "guest_5g_hidden",
                     }
                 )
+                if getattr(self, "_controls_enabled", False) and path in WRITE_FIELDS:
+                    allowed = 1 < len(data) and set(data) <= {"operation", *WRITE_FIELDS[path]}
+                if path == "/admin/system?form=reboot":
+                    allowed = getattr(self, "_controls_enabled", False) and data == {"operation": "write"}
         if not allowed:
             raise TPLinkProtocolError("Somente autenticação e leitura de estado são permitidas.")
         plaintext = urllib.parse.urlencode(data)
@@ -153,6 +162,14 @@ class TPLinkLuciSession:
         if result.get("success") is not True or not isinstance(result.get("data"), dict):
             raise TPLinkProtocolError("Estado TP-Link indisponível.")
         return result["data"]
+
+    def reboot(self):
+        if not getattr(self, "_controls_enabled", False):
+            raise TPLinkProtocolError("Controles desativados neste roteador.")
+        result = self._encrypted("/admin/system?form=reboot", {"operation": "write"})
+        if result.get("success") is not True:
+            raise TPLinkProtocolError("O roteador não aceitou a solicitação de reinicialização.")
+        return {"accepted": True, "message": "Reinicialização solicitada. Aguarde a queda e o retorno do roteador."}
 
     def read_guest(self) -> dict:
         result = self._encrypted("/admin/wireless?form=guest&form=guest_2g&form=guest_5g", {"operation": "read"})

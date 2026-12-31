@@ -15,6 +15,70 @@ def _control(router: Router, operation: Callable) -> dict:
         return _connect(client, router.username, router.password, action=operation)
 
 
+def reboot(router):
+    def operation(request, csrf):
+        response = request("/api/service/reboot.cgi", {"csrf": csrf})
+        if not isinstance(response, dict) or response.get("errcode", response.get("err")) != 0:
+            raise RouterProtocolError("O AX2 não confirmou o recebimento da reinicialização.")
+        return {"accepted": True, "message": "Reinicialização solicitada ao AX2; aguarde seu retorno."}
+
+    return _control(router, operation)
+
+
+def set_guest(router: Router, enabled: bool) -> dict:
+    return configure_guest(router, {"enabled": enabled})
+
+
+def configure_guest(router: Router, settings: dict) -> dict:
+    """Update AX2 guest radios using the exact payload fields from its web UI."""
+
+    def operation(request, csrf):
+        from bridge.infraestructure.adapters.routers.huawei.settings import encrypt_preserved_key
+
+        current = request("/api/ntwk/guest_network?type=notshowpassall")
+        if not isinstance(current, list) or len(current) != 2:
+            raise RouterCapabilityError("Configuração de convidados incompleta no AX2.")
+        public = request("/api/system/encpubkey")
+        if not isinstance(public, dict):
+            raise RouterCapabilityError("Chave de configuração de convidados indisponível.")
+        payload = {}
+        for band, item in zip(("config2g", "config5g"), current, strict=True):
+            if (
+                not isinstance(item, dict)
+                or not {"ID", "WifiSsid", "ValidTime", "SecOpt", "WpaPreSharedKey"} <= item.keys()
+                or (item["SecOpt"] != "aes" and "password" not in settings)
+                or ("password" not in settings and item["WpaPreSharedKey"] != "********")
+                or not isinstance(item["ID"], str)
+                or not isinstance(item["WifiSsid"], str)
+            ):
+                raise RouterCapabilityError("A senha ou o formato da rede de convidados não pode ser preservado.")
+            password = settings.get("password", "********")
+            payload[band] = {
+                "ID": item["ID"],
+                "WifiSsid": settings.get("ssid", item["WifiSsid"]),
+                "ValidTime": item["ValidTime"],
+                "SecOpt": "aes",
+                "WpaPreSharedKey": encrypt_preserved_key(password, public),
+                "Enable": settings.get("enabled", item.get("EnableFrequency") is True),
+            }
+        _post(request, "/api/ntwk/guest_network", payload, csrf)
+        confirmed = request("/api/ntwk/guest_network?type=notshowpassall")
+        if (
+            not isinstance(confirmed, list)
+            or len(confirmed) != 2
+            or any(
+                not isinstance(item, dict)
+                or item.get("EnableFrequency") is not payload[band]["Enable"]
+                or item.get("WifiSsid") != payload[band]["WifiSsid"]
+                for band, item in zip(("config2g", "config5g"), confirmed, strict=True)
+            )
+        ):
+            raise RouterProtocolError("A rede de convidados não foi confirmada pelo AX2.")
+        return {"enabled": any(item["EnableFrequency"] is True for item in confirmed), "confirmed": True}
+
+    return _control(router, operation)
+
+
 def _post(request: Callable, path: str, data: dict, csrf: dict) -> None:
     response = request(path, {"data": data, "csrf": csrf})
     if not isinstance(response, dict) or response.get("errcode") != 0:

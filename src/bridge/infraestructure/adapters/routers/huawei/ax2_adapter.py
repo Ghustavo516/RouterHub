@@ -60,6 +60,7 @@ class HuaweiAX2Adapter:
         info = data.get("device") or {}
         wan = data.get("wan") or {}
         wifi = data.get("wifi")
+        guest = data.get("guest")
         networks = None
 
         if isinstance(wifi, dict) and isinstance(wifi.get("WifiConfig"), list):
@@ -77,6 +78,9 @@ class HuaweiAX2Adapter:
             connected_devices_count=sum(device.active is True for device in devices.values()),
             wan_ip_address=wan.get("IPv4Addr"),
             wifi_networks=networks,
+            guest_network_enabled=any(item.get("EnableFrequency") is True for item in guest if isinstance(item, dict))
+            if isinstance(guest, list)
+            else None,
             firmware_version=info.get("SoftwareVersion"),
             hardware_version=info.get("HardwareVersion"),
         )

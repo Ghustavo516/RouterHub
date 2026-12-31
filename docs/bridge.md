@@ -59,7 +59,7 @@ todos os aparelhos dessa marca.
 .venv/bin/pytest -q
 ```
 
-Última validação: `57 passed, 3 skipped`, além de sete testes do painel e cinco do componente Home Assistant.
+Última validação: `85 passed, 3 skipped`, além de dez testes do painel e cinco do componente Home Assistant.
 As três verificações ignoradas são testes de rede opcionais. As portas
 administrativas dos três roteadores responderam ao teste TCP; nenhum comando de escrita foi enviado aos aparelhos.
 
@@ -76,3 +76,42 @@ As notificações automáticas não são enviadas por email, aplicativo móvel o
 
 CSV exporta o inventário exibido; JSON exporta o inventário e os eventos exibidos. Consulte os limites de retenção,
 as diferenças entre presença e DHCP e a pesquisa em [recursos e compatibilidade](recursos.md).
+
+## Administração, diagnósticos e agendamentos
+
+Na tela Roteadores, **Reiniciar todos** solicita confirmação digitada `REINICIAR TODOS`.
+Cada roteador abre um popup com abas Informação, Wi-Fi, DHCP, DNS, Dispositivos, Diagnóstico e Automações.
+O botão vermelho **Solicitar reiniciar** fica no cabeçalho e abre uma segunda confirmação Sim/Não.
+O Bridge envia internamente o token `REINICIAR` somente após a confirmação Sim.
+O popup conserva sua posição de rolagem ao atualizar dados ou concluir operações.
+O grupo é validado integralmente antes de entrar na fila. As solicitações são sequenciais, com o cadastro
+`principal` por último. Não são restaurações de fábrica. Os testes de reinicialização usam transportes simulados;
+nenhum aparelho foi reiniciado durante o desenvolvimento.
+
+Cada solicitação aceita aguarda um reinício do contador de uptime ou queda seguida de retorno.
+Sem evidência em dez minutos, a operação é marcada como não confirmada. Não há repetição automática.
+Cliques repetidos durante uma reinicialização pendente retornam a mesma operação, sem duplicá-la.
+Uma solicitação aceita pelo aparelho não prova que ele concluiu o boot.
+
+**Carregar Wi-Fi, DHCP e DNS** lê os campos disponíveis sem retornar senhas ao navegador.
+AX2 permite SSID, habilitação, ocultação e largura; há também renomeação conjunta das duas bandas.
+A aba Wi-Fi do AX2 permite configurar nome, senha e ativação da rede de convidados nas duas bandas.
+Quando a senha fica em branco, o adaptador envia o marcador de preservação usado pela interface do fabricante;
+se o firmware não devolver esse marcador, a operação é recusada antes da escrita. A senha nunca é relida pelo Bridge.
+O formato e a releitura foram testados com respostas simuladas; a alteração real ainda exige validação no aparelho.
+A unificação existente é preservada.
+WR849N permite SSID, habilitação, ocultação, canal e largura. C60 acrescenta potência por banda e DHCP/DNS.
+Canal/largura são validados contra a região anunciada quando disponível. Firmware incompatível falha antes da escrita.
+As senhas existentes são preservadas na memória do adaptador; não são publicadas ou persistidas pelo Bridge.
+Alterações de configuração são cobertas por testes simulados e releitura obrigatória, sem aplicação na rede real.
+
+Diagnósticos TCP, ping e traceroute usam o roteador cadastrado como destino. A consulta DNS permite um domínio
+informado pelo administrador, resolvido pelo sistema do servidor Bridge. São comandos sem shell, com limites de tempo.
+TCP mede conexões à porta administrativa; não mede perda ICMP nem velocidade da operadora.
+
+Agendamentos são de execução única, entre um minuto e 30 dias no futuro. Operações permitidas:
+rádio WR849N, convidados C60 e AX2, e bloqueio/liberação/limite de banda AX2. O formulário oferece ações por contexto.
+A ação e as permissões são revalidadas no horário da execução. Operações mais de cinco minutos atrasadas expiram.
+Se o serviço parar após iniciar uma operação, ela é marcada como interrompida ao voltar e não é repetida.
+Reinicializações usam a fila específica dos botões e não podem ser criadas como agendamentos comuns.
+A fila persiste no mesmo volume do histórico e aparece como entidade do próprio roteador no MQTT.
