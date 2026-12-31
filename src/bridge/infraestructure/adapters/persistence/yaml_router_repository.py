@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import yaml
@@ -107,3 +108,53 @@ class YamlRouterRepository:
             controls_enabled=not self._read_only and entry.get("controls_enabled") is True,
             capabilities=frozenset(capabilities),
         )
+
+
+class EnvironmentRouterRepository(YamlRouterRepository):
+    """Unlimited BRIDGE_ROUTER_N_* entries, with the same validation as the YAML catalog."""
+
+    def __init__(self, environment, discovered=()):
+        self._read_only = environment.get("BRIDGE_READ_ONLY", "true").lower() != "false"
+        matches = {}
+        for key, value in environment.items():
+            match = re.fullmatch(
+                r"BRIDGE_ROUTER_(\d+)_"
+                r"(HOST|USER|USERNAME|PASSWORD|NAME|BRAND|MODEL|PROTOCOL|PORT|HTTPS|CONTROLS_ENABLED)",
+                key,
+            )
+            if match:
+                matches.setdefault(int(match[1]), {})[match[2]] = value
+        identified = {item["host"]: item for item in discovered}
+        routers = []
+        for index, fields in sorted(matches.items()):
+            host = fields.get("HOST", "").strip()
+            detected = identified.get(host, {})
+            model = fields.get("MODEL") or detected.get("model") or "Desconhecido"
+            brand = fields.get("BRAND") or detected.get("brand") or "generic"
+            entry = {
+                "id": f"router_{index}",
+                "name": fields.get("NAME") or f"Roteador {index}",
+                "brand": brand,
+                "model": model,
+                "host": host,
+                "username": fields.get("USERNAME") or fields.get("USER") or "admin",
+                "password": fields.get("PASSWORD"),
+                "protocol": fields.get("PROTOCOL", "auto"),
+                "use_https": fields.get("HTTPS", "false").lower() == "true",
+                "controls_enabled": fields.get("CONTROLS_ENABLED", "false").lower() == "true",
+            }
+            if "PORT" in fields:
+                try:
+                    entry["port"] = int(fields["PORT"])
+                except ValueError:
+                    raise ValueError(f"A porta do roteador {index} é inválida.") from None
+            routers.append(self._parse_router(entry, index))
+        self._routers = tuple(routers)
+
+
+class EmptyRouterRepository:
+    def list_all(self):
+        return ()
+
+    def find_by_id(self, router_id):
+        return None

@@ -1,145 +1,127 @@
-"""Run inside the official Home Assistant container; uses synthetic users and no router traffic."""
+"""Smoke tests against the Home Assistant Python runtime."""
 
 import json
 import sys
-import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from aiohttp import web
-
-sys.path.insert(0, "/config")
-from custom_components.bridge_admin import ActionView, UnlockView, process_event  # noqa: E402
-
-
-class Request:
-    def __init__(self, user, payload, token=""):
-        self.user, self.payload = user, payload
-        self.headers = {"X-Bridge-Session": token}
-
-    def __getitem__(self, key):
-        return self.user
-
-    async def json(self):
-        return self.payload
+component_root = (
+    Path("/config")
+    if Path("/config/custom_components").exists()
+    else Path(__file__).resolve().parents[2] / "home_assistant"
+)
+sys.path.insert(0, str(component_root))
+from custom_components.bridge_admin import async_setup, process_event, send_command, signing_key  # noqa: E402
+from homeassistant.exceptions import HomeAssistantError  # noqa: E402
 
 
-class AccessTests(unittest.IsolatedAsyncioTestCase):
-    async def test_network_notifications_ignore_baseline_replay_and_retained_events(self):
-        hass = SimpleNamespace(data={"bridge_admin": {}}, bus=SimpleNamespace(async_fire=Mock()))
-        event = {"id": 1, "kind": "new_client", "mac": "AA:BB:CC:DD:EE:FF"}
-        message = SimpleNamespace(topic="bridge/72/events", payload=json.dumps(event), retain=False)
-        with (
-            patch("custom_components.bridge_admin.persistent_notification.async_create") as create,
-            patch("custom_components.bridge_admin.persistent_notification.async_dismiss") as dismiss,
-        ):
-            message.retain = True
-            process_event(hass, message)
-            create.assert_not_called()
-            message.retain = False
-            process_event(hass, message)
-            process_event(hass, message)
-            create.assert_called_once()
-            message.payload = json.dumps(dict(event, id=2, kind="client_approved"))
-            process_event(hass, message)
-            dismiss.assert_called_once()
-            message.payload = json.dumps(dict(event, id=3, kind="baseline_client"))
-            process_event(hass, message)
-            assert create.call_count == 1
-
+class NativeBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.user = SimpleNamespace(
-            id="admin",
-            is_admin=True,
-            credentials=[
-                SimpleNamespace(
-                    auth_provider_type="homeassistant",
-                    auth_provider_id=None,
-                    data={"username": "synthetic-admin"},
-                )
-            ],
-        )
-        self.provider = SimpleNamespace(async_validate_login=AsyncMock())
+        self.services = {}
+        self.listeners = {}
         self.hass = SimpleNamespace(
-            data={"bridge_admin": {"sessions": {}, "failures": {}}},
-            auth=SimpleNamespace(get_auth_provider=Mock(return_value=self.provider)),
+            data={},
+            auth=SimpleNamespace(async_get_user=AsyncMock(return_value=SimpleNamespace(is_admin=True))),
+            services=SimpleNamespace(
+                async_register=lambda domain, name, handler: self.services.setdefault(name, handler)
+            ),
+            states=SimpleNamespace(get=Mock(return_value=SimpleNamespace(state="AA:BB:CC:DD:EE:FF"))),
+            bus=SimpleNamespace(
+                async_fire=Mock(), async_listen_once=lambda event, handler: self.listeners.setdefault(event, handler)
+            ),
             config_entries=SimpleNamespace(
-                async_entries=Mock(
-                    return_value=[
-                        SimpleNamespace(
-                            data={"password": "synthetic-mqtt-password"},
-                            options={},
-                        )
-                    ]
-                )
+                async_entries=Mock(return_value=[SimpleNamespace(data={"password": "test-mqtt-secret"}, options={})])
             ),
         )
+        with (
+            patch("custom_components.bridge_admin.mqtt.async_subscribe", new_callable=AsyncMock),
+            patch("custom_components.bridge_admin.entity_registry.async_get") as get_registry,
+        ):
+            get_registry.return_value.entities = {}
+            await async_setup(self.hass, {})
 
-    async def test_unlock_requires_password_and_locks_out_repeated_failures(self):
-        view = UnlockView(self.hass)
-        self.provider.async_validate_login.side_effect = ValueError()
-        for _ in range(3):
-            response = await view.post(Request(self.user, {"password": "wrong"}))
-            self.assertEqual(response.status, 403)
-        response = await view.post(Request(self.user, {"password": "wrong"}))
-        self.assertEqual(response.status, 429)
-        self.assertEqual(self.provider.async_validate_login.await_count, 3)
-        self.assertFalse(self.hass.data["bridge_admin"]["sessions"])
+    async def test_obsolete_bridge_controls_are_removed_from_registry(self):
+        legacy = SimpleNamespace(platform="mqtt", entity_id="switch.router_guest", unique_id="bridge_616263_guest")
+        current = SimpleNamespace(platform="mqtt", entity_id="sensor.router_ssid", unique_id="bridge_616263_ssid")
+        self.hass.data.clear()
+        with (
+            patch("custom_components.bridge_admin.mqtt.async_subscribe", new_callable=AsyncMock),
+            patch("custom_components.bridge_admin.entity_registry.async_get") as get_registry,
+        ):
+            get_registry.return_value.entities = {"legacy": legacy, "current": current}
+            await async_setup(self.hass, {})
+            next(iter(self.listeners.values()))(None)
+        get_registry.return_value.async_remove.assert_called_once_with("switch.router_guest")
 
-    async def test_non_admin_cannot_unlock(self):
-        self.user.is_admin = False
-        with self.assertRaises(web.HTTPForbidden):
-            await UnlockView(self.hass).post(Request(self.user, {"password": "anything"}))
-        self.provider.async_validate_login.assert_not_awaited()
+    async def test_admin_service_signs_guest_command(self):
+        call = SimpleNamespace(
+            context=SimpleNamespace(user_id="admin"),
+            data={"node": "617832", "action": "set_guest_network", "parameters": {"enabled": True}},
+        )
+        with patch("custom_components.bridge_admin.send_command", new_callable=AsyncMock) as send:
+            send.return_value = {"success": True}
+            await self.services["command"](call)
+        send.assert_awaited_once_with(self.hass, "617832", "set_guest_network", {"enabled": True})
 
-    async def test_unlock_and_signed_action_round_trip(self):
-        response = await UnlockView(self.hass).post(Request(self.user, {"password": "synthetic-password"}))
-        token = json.loads(response.body)["session"]
-        self.assertGreater(self.hass.data["bridge_admin"]["sessions"]["admin"][0], time.monotonic())
-        callbacks = []
-        messages = []
+    async def test_non_admin_cannot_control(self):
+        self.hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=False)
+        call = SimpleNamespace(
+            context=SimpleNamespace(user_id="ordinary"), data={"node": "617832", "action": "refresh"}
+        )
+        with self.assertRaises(HomeAssistantError):
+            await self.services["command"](call)
 
-        async def subscribe(hass, topic, callback, **kwargs):
-            callbacks.append(callback)
+    async def test_selected_mac_and_invalid_mac(self):
+        call = SimpleNamespace(
+            context=SimpleNamespace(user_id="admin"),
+            data={"node": "617832", "action": "block_device", "mac_entity": "input_text.bridge_client_mac"},
+        )
+        with patch("custom_components.bridge_admin.send_command", new_callable=AsyncMock) as send:
+            send.return_value = {"success": True}
+            await self.services["command"](call)
+        send.assert_awaited_once_with(self.hass, "617832", "block_device", {"mac": "AA:BB:CC:DD:EE:FF"})
+        self.hass.states.get.return_value = SimpleNamespace(state="invalid")
+        with self.assertRaises(HomeAssistantError):
+            await self.services["command"](call)
+
+    async def test_mqtt_command_has_fresh_signature_and_no_password(self):
+        published = []
+        callbacks = {}
+
+        async def subscribe(hass, topic, callback, qos):
+            callbacks[topic] = callback
             return Mock()
 
-        async def publish(hass, topic, payload, **kwargs):
-            command = json.loads(payload)
-            messages.append(command)
-            callbacks[-1](SimpleNamespace(payload=json.dumps({"success": True, "request_id": command["nonce"]})))
+        async def publish(hass, topic, payload, qos, retain):
+            published.append((topic, json.loads(payload)))
+            response = {"request_id": published[-1][1]["nonce"], "success": True}
+            callbacks["bridge/617832/result"](SimpleNamespace(payload=json.dumps(response)))
 
         with (
             patch("custom_components.bridge_admin.mqtt.async_subscribe", subscribe),
             patch("custom_components.bridge_admin.mqtt.async_publish", publish),
         ):
-            for action, parameters in (
-                ("refresh", {}),
-                ("reboot", {"confirmation": "REINICIAR"}),
-                ("reboot_all", {"confirmation": "REINICIAR TODOS"}),
-            ):
-                response = await ActionView(self.hass).post(
-                    Request(self.user, {"node": "74657374", "action": action, "parameters": parameters}, token)
-                )
-                self.assertEqual(response.status, 200)
-                self.assertIn("signature", messages[-1])
-        self.assertEqual(response.status, 200)
-        self.assertTrue(json.loads(response.body)["success"])
-        self.assertIn("signature", messages[0])
-        self.assertNotIn("synthetic-password", json.dumps(messages))
-        self.assertNotIn("synthetic-mqtt-password", json.dumps(messages))
+            result = await send_command(self.hass, "617832", "refresh", {})
+        self.assertTrue(result["success"])
+        topic, command = published[0]
+        self.assertEqual(topic, "bridge/617832/command")
+        self.assertNotIn("test-mqtt-secret", json.dumps(command))
+        self.assertEqual(len(command["signature"]), 64)
+        self.assertEqual(len(signing_key("test-mqtt-secret")), 32)
 
-    async def test_missing_expired_and_wrong_sessions_are_denied(self):
-        view = ActionView(self.hass)
-        for session, token in (
-            (None, ""),
-            ((time.monotonic() - 1, "token"), "token"),
-            ((time.monotonic() + 100, "token"), "wrong"),
-        ):
-            if session:
-                self.hass.data["bridge_admin"]["sessions"][self.user.id] = session
-            with self.assertRaises(web.HTTPForbidden):
-                await view.post(Request(self.user, {}, token))
+    async def test_events_ignore_retained_and_duplicates(self):
+        event = {"id": 3, "kind": "router_offline"}
+        message = SimpleNamespace(topic="bridge/617832/events", payload=json.dumps(event), retain=False)
+        with patch("custom_components.bridge_admin.persistent_notification.async_create") as notify:
+            process_event(self.hass, message)
+            process_event(self.hass, message)
+        self.hass.bus.async_fire.assert_called_once()
+        notify.assert_called_once()
+        message.retain = True
+        process_event(self.hass, message)
+        self.hass.bus.async_fire.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -30,7 +30,12 @@ class ArcherC60Adapter:
             connected_devices_count=len(devices),
             cpu_usage_percent=self._percentage(data.get("cpu_usage")),
             memory_usage_percent=self._percentage(data.get("mem_usage")),
-            wan_ip_address=data.get("wan_ipv4_ipaddr"),
+            wan_ip_address=data.get("wan_ipv4_ipaddr")
+            if data.get("wan_ipv4_ipaddr") not in (None, "0.0.0.0")
+            else "Sem WAN ativa",
+            lan_mac_address=data.get("lan_macaddr"),
+            lan_subnet_mask=data.get("lan_ipv4_netmask"),
+            wan_mac_address=data.get("wan_macaddr"),
             wifi_networks=tuple(
                 str(data[key])
                 for key in ("wireless_2g_ssid", "wireless_5g_ssid")

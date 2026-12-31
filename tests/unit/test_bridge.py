@@ -34,12 +34,20 @@ def test_huawei_normalizes_connected_devices(router, monkeypatch):
                 {"Active": False, "MACAddress": "00:00:00:00:00:00"},
             ],
             "device": {"UpTime": 300},
-            "wan": {"IPv4Addr": "203.0.113.1"},
+            "wan": {
+                "IPv4Addr": "203.0.113.1",
+                "IPv4Mask": "255.255.255.0",
+                "IPv6DnsServers": "2001:db8::53",
+                "MTU": 1500,
+            },
         },
     )
     metric, devices = HuaweiAX2Adapter().collect(router)
     assert metric.connected_devices_count == 1
     assert metric.uptime_seconds == 300
+    assert metric.wan_subnet_mask == "255.255.255.0"
+    assert metric.ipv6_dns_servers == "2001:db8::53"
+    assert metric.wan_mtu == 1500
     assert devices[0].mac_address == "AA:BB:CC:DD:EE:FF"
 
 
@@ -51,11 +59,13 @@ def test_tplink_normalization(router, monkeypatch):
         "access_devices_wired": [{"macaddr": "aa:bb:cc:dd:ee:ff", "ipaddr": "192.168.1.2"}],
         "cpu_usage": 0.25,
         "mem_usage": 0.5,
+        "wan_macaddr": "AA-BB-CC-DD-EE-FF",
     }
     monkeypatch.setattr(archer_c60_adapter, "TPLinkLuciSession", lambda *_: session)
     metric, devices = ArcherC60Adapter().collect(router)
     assert metric.cpu_usage_percent == 25
     assert metric.memory_usage_percent == 50
+    assert metric.wan_mac_address == "AA-BB-CC-DD-EE-FF"
     assert len(devices) == 1
     session.read_status.assert_called_once()
 

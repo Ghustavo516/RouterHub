@@ -1,9 +1,9 @@
 {
   "domain": "bridge_admin",
-  "name": "Bridge Network Administration",
-  "version": "0.3.0",
+  "name": "Bridge MQTT",
+  "version": "0.4.0",
   "documentation": "https://www.home-assistant.io/integrations/mqtt/",
-  "dependencies": ["mqtt", "frontend", "panel_custom", "persistent_notification"],
+  "dependencies": ["mqtt", "persistent_notification"],
   "config_flow": true,
   "mqtt": ["bridge/catalog"],
   "iot_class": "local_push",

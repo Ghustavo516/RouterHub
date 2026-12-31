@@ -4,6 +4,9 @@ import os
 import time
 from pathlib import Path
 
+from bridge.domain.execeptions.router_error import RouterError
+from bridge.infraestructure.adapters.home_assistant.dashboard import write_dashboard
+from bridge.infraestructure.adapters.routers.discovery import discover_routers
 from bridge.infraestructure.configuration.bridge_configuration import BridgeConfiguration
 
 
@@ -23,12 +26,17 @@ def main() -> int:
     if arguments.interval < 10 or not math.isfinite(arguments.interval):
         parser.error("O intervalo deve ser finito e maior ou igual a 10 segundos.")
 
+    discovered = discover_routers() if os.environ.get("BRIDGE_DISCOVERY", "true").lower() != "false" else ()
     try:
-        configuration = BridgeConfiguration(arguments.config)
+        configuration = BridgeConfiguration(arguments.config, discovered)
     except ValueError as error:
         parser.exit(2, f"Erro de configuração: {error}\n")
 
     routers = configuration.list_routers.execute()
+    dashboard_path = os.environ.get("BRIDGE_DASHBOARD_PATH")
+    if dashboard_path and arguments.mqtt:
+        registry_path = os.environ.get("BRIDGE_HA_ENTITY_REGISTRY")
+        write_dashboard(routers, Path(dashboard_path), Path(registry_path) if registry_path else None)
     if not arguments.once and not arguments.mqtt:
         print(f"Configuração válida: {len(routers)} roteador(es).")
         return 0
@@ -51,6 +59,8 @@ def main() -> int:
     subscriber = None
     scheduler = None
     history_store = None
+    settings_reader = None
+    last_settings_at = {}
     try:
         publisher = ConsolePublisher()
         if arguments.mqtt:
@@ -67,6 +77,7 @@ def main() -> int:
             client = MqttClient()
             publisher = MqttPublisher(client, tracker)
             controls = ControlRouter(configuration.router_repository, RouterControlGateway())
+            settings_reader = controls.gateway
             scheduler = ScheduleOperations(
                 SqliteOperationStore(history_store.connection),
                 controls,
@@ -87,6 +98,7 @@ def main() -> int:
             client.set_command_handler(subscriber.on_message)
             client.connect()
             publisher.publish_catalog(routers)
+            publisher.publish_discovered(discovered, routers)
             for router in routers:
                 scheduler.publish(router.id)
         poll = PollRouters(configuration.router_repository, configuration.router_gateway, publisher)
@@ -96,6 +108,18 @@ def main() -> int:
                 poll.suspend_authentication(router.id)
         while True:
             results = poll.execute()
+            if settings_reader is not None:
+                for router, success in zip(routers, results, strict=True):
+                    if not success:
+                        last_settings_at.pop(router.id, None)
+                        continue
+                    if time.monotonic() - last_settings_at.get(router.id, -300) < 300:
+                        continue
+                    try:
+                        publisher.publish_settings(router, settings_reader.read_settings(router))
+                        last_settings_at[router.id] = time.monotonic()
+                    except (RouterError, ValueError, TypeError, KeyError):
+                        last_settings_at[router.id] = time.monotonic()
             if arguments.once:
                 return 0 if all(results) else 1
             deadline = time.monotonic() + arguments.interval

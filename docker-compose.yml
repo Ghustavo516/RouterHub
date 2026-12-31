@@ -22,10 +22,16 @@ services:
         mkdir -p /history
         chown ${BRIDGE_UID:-1000}:1883 /history
         chmod 700 /history
+        mkdir -p /dashboard
+        if [ ! -f /dashboard/dashboard.yaml ]; then
+          printf 'title: Bridge\nviews: []\n' > /dashboard/dashboard.yaml
+        fi
+        chown -R ${BRIDGE_UID:-1000}:1883 /dashboard
     volumes:
       - bridge-auth:/auth
       - bridge-secrets:/secrets
       - bridge-history:/history
+      - bridge-dashboard:/dashboard
   broker:
     image: eclipse-mosquitto:2
     depends_on:
@@ -43,20 +49,39 @@ services:
       context: .
       dockerfile: Dockerfile
     user: "${BRIDGE_UID:-1000}:1883"
+    network_mode: host
+    env_file: .env
     depends_on:
       broker:
         condition: service_started
     environment:
       BRIDGE_SUSPEND_MODELS: "${BRIDGE_SUSPEND_MODELS:-}"
-      BRIDGE_MQTT_HOST: broker
-      BRIDGE_MQTT_PORT: "1883"
+      BRIDGE_MQTT_HOST: "${BRIDGE_MQTT_BIND_IP:-127.0.0.1}"
+      BRIDGE_MQTT_PORT: "1884"
       BRIDGE_MQTT_PASSWORD_FILE: /run/bridge/password
       BRIDGE_HISTORY_PATH: /data/history.sqlite3
+      BRIDGE_DASHBOARD_PATH: /dashboard/dashboard.yaml
+      BRIDGE_HA_ENTITY_REGISTRY: /home-assistant/.storage/core.entity_registry
     volumes:
-      - ./config/routers.local.yaml:/app/config/routers.local.yaml:ro
+      - ./config:/app/config:ro
       - bridge-secrets:/run/bridge:ro
       - bridge-history:/data
+      - bridge-dashboard:/dashboard
+      - home-assistant-data:/home-assistant:ro
     restart: unless-stopped
+  ha-init:
+    image: alpine:3.21
+    profiles: [review]
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -f /config/configuration.yaml ]; then
+          cp /bootstrap/configuration.example.yaml /config/configuration.yaml
+        fi
+    volumes:
+      - home-assistant-data:/config
+      - ./home_assistant/configuration.example.yaml:/bootstrap/configuration.example.yaml:ro
   home-assistant:
     image: ghcr.io/home-assistant/home-assistant:stable
     profiles: [review]
@@ -67,9 +92,12 @@ services:
     volumes:
       - home-assistant-data:/config
       - ./home_assistant/custom_components/bridge_admin:/config/custom_components/bridge_admin:ro
+      - bridge-dashboard:/config/bridge:ro
     depends_on:
       broker:
         condition: service_started
+      ha-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:
@@ -78,3 +106,4 @@ volumes:
   bridge-data:
   home-assistant-data:
   bridge-history:
+  bridge-dashboard:

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from bridge.domain.enums.router_status import RouterStatus
+from bridge.domain.execeptions.router_error import RouterError
 from bridge.infraestructure.adapters.persistence.yaml_router_repository import YamlRouterRepository
 from bridge.infraestructure.adapters.routers.router_gateway import RouterGateway
 
@@ -21,8 +22,11 @@ def test_real_router_reads(model):
     router = next((router for router in repository.list_all() if router.model == model), None)
     assert router is not None, "O aparelho precisa estar cadastrado e habilitado."
     gateway = RouterGateway()
-    first, devices = gateway.collect(router)
-    second, _ = gateway.collect(router)
+    try:
+        first, devices = gateway.collect(router)
+        second, _ = gateway.collect(router)
+    except RouterError as error:
+        pytest.fail(f"{model}: {error}", pytrace=False)
     assert first.status == second.status == RouterStatus.ONLINE
     assert second.observed_at >= first.observed_at
     if first.uptime_seconds is not None:

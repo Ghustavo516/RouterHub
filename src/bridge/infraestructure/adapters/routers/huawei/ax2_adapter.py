@@ -77,6 +77,15 @@ class HuaweiAX2Adapter:
             uptime_seconds=info.get("UpTime"),
             connected_devices_count=sum(device.active is True for device in devices.values()),
             wan_ip_address=wan.get("IPv4Addr"),
+            wan_gateway=wan.get("IPv4Gateway"),
+            wan_dns_servers=wan.get("IPv4DnsServers"),
+            wan_connection_status=wan.get("ConnectionStatus"),
+            wan_connection_type=wan.get("ConnectionType"),
+            wan_subnet_mask=wan.get("IPv4Mask"),
+            wan_mtu=wan.get("MTU"),
+            ipv6_address=wan.get("IPv6Addr"),
+            ipv6_gateway=wan.get("IPv6Gateway"),
+            ipv6_dns_servers=wan.get("IPv6DnsServers"),
             wifi_networks=networks,
             guest_network_enabled=any(item.get("EnableFrequency") is True for item in guest if isinstance(item, dict))
             if isinstance(guest, list)
