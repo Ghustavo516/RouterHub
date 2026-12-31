@@ -49,17 +49,24 @@ def main() -> int:
 
     client = None
     subscriber = None
+    history_store = None
     try:
         publisher = ConsolePublisher()
         if arguments.mqtt:
+            from bridge.application.usecases.track_network import TrackNetwork
+            from bridge.infraestructure.adapters.persistence.sqlite_history_store import SqliteHistoryStore
+
+            history_store = SqliteHistoryStore(Path(os.environ.get("BRIDGE_HISTORY_PATH", "data/history.sqlite3")))
+            tracker = TrackNetwork(history_store)
             client = MqttClient()
-            publisher = MqttPublisher(client)
+            publisher = MqttPublisher(client, tracker)
             subscriber = MqttSubscriber(
                 configuration.router_repository,
                 ControlRouter(configuration.router_repository, RouterControlGateway()),
                 configuration.router_gateway,
                 publisher,
                 client,
+                tracker=tracker,
             )
             client.set_command_handler(subscriber.on_message)
             client.connect()
@@ -86,6 +93,8 @@ def main() -> int:
     finally:
         if client is not None:
             client.close()
+        if history_store is not None:
+            history_store.close()
 
 
 if __name__ == "__main__":

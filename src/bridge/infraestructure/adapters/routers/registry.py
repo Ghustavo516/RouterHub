@@ -19,7 +19,7 @@ class Driver:
 
 DRIVERS = {
     "huawei_ax2": Driver("huawei_ax2", HuaweiAX2Adapter, "physical_read_only"),
-    "tplink_luci": Driver("tplink_luci", ArcherC60Adapter, "authentication_pending"),
+    "tplink_luci": Driver("tplink_luci", ArcherC60Adapter, "physical_read_only"),
     "tplink_wr849n": Driver("tplink_wr849n", WR849NAdapter, "physical_read_only"),
     "mikrotik_rest": Driver("mikrotik_rest", MikroTikRestAdapter, "mock_only"),
     "openwrt_ubus": Driver("openwrt_ubus", OpenWrtUbusAdapter, "mock_only"),

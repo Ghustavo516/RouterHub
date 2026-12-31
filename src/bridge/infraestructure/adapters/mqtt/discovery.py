@@ -1,6 +1,7 @@
 """Home Assistant MQTT Discovery for read-only router sensors."""
 
 SENSORS = {
+    "collection_status": ("Leitura autenticada", None, None),
     "wifi_networks_count": ("Redes Wi-Fi", None, None),
     "dhcp_leases_count": ("Concessões DHCP", None, None),
     "firmware_version": ("Firmware", None, None),
@@ -22,7 +23,7 @@ def sensor_config(router, key, prefix="bridge"):
         "default_entity_id": f"sensor.bridge_{node}_{key}",
         "unique_id": f"bridge_{node}_{key}",
         "state_topic": f"{prefix}/{node}/state",
-        "value_template": "{{ value_json." + key + " }}",
+        "value_template": "{{ value_json.get('" + key + "') }}",
         "availability": [{"topic": f"{prefix}/availability"}],
         "device": {
             "identifiers": [f"bridge_{node}"],
@@ -33,10 +34,10 @@ def sensor_config(router, key, prefix="bridge"):
     }
     if key in {"connected_devices_count", "dhcp_leases_count", "wifi_networks_count"}:
         config["json_attributes_topic"] = f"{prefix}/{node}/attributes"
-    if key != "status":
+    if key not in {"status", "collection_status"}:
         config["availability"].append({"topic": f"{prefix}/{node}/availability"})
         config["availability_mode"] = "all"
-    if key in {"firmware_version", "hardware_version"}:
+    if key in {"firmware_version", "hardware_version", "collection_status"}:
         config["entity_category"] = "diagnostic"
     if unit:
         config["unit_of_measurement"] = unit

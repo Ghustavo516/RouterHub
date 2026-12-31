@@ -19,9 +19,13 @@ services:
         chmod 750 /secrets
         chmod 600 /auth/passwords
         chmod 640 /secrets/password
+        mkdir -p /history
+        chown ${BRIDGE_UID:-1000}:1883 /history
+        chmod 700 /history
     volumes:
       - bridge-auth:/auth
       - bridge-secrets:/secrets
+      - bridge-history:/history
   broker:
     image: eclipse-mosquitto:2
     depends_on:
@@ -47,9 +51,11 @@ services:
       BRIDGE_MQTT_HOST: broker
       BRIDGE_MQTT_PORT: "1883"
       BRIDGE_MQTT_PASSWORD_FILE: /run/bridge/password
+      BRIDGE_HISTORY_PATH: /data/history.sqlite3
     volumes:
       - ./config/routers.local.yaml:/app/config/routers.local.yaml:ro
       - bridge-secrets:/run/bridge:ro
+      - bridge-history:/data
     restart: unless-stopped
   home-assistant:
     image: ghcr.io/home-assistant/home-assistant:stable
@@ -71,3 +77,4 @@ volumes:
   bridge-secrets:
   bridge-data:
   home-assistant-data:
+  bridge-history:

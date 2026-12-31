@@ -12,12 +12,13 @@ from bridge.domain.execeptions.router_error import RouterError
 class MqttSubscriber:
     """Queue commands outside the MQTT thread. Retained and duplicate deliveries cannot mutate routers."""
 
-    def __init__(self, repository, control_router, gateway, publisher, client):
+    def __init__(self, repository, control_router, gateway, publisher, client, tracker=None):
         self.repository = repository
         self.control_router = control_router
         self.gateway = gateway
         self.publisher = publisher
         self.client = client
+        self.tracker = tracker
         self.pending = queue.Queue(maxsize=32)
         self.last_refresh = {}
         self.seen = {}
@@ -76,6 +77,20 @@ class MqttSubscriber:
                 if not isinstance(command, dict) or not isinstance(command.get("action"), str):
                     raise ValueError("Comando inválido.")
                 request_id = command.get("nonce")
+                if command["action"] == "approve_device":
+                    if not self._authorized(command) or self.tracker is None:
+                        raise ValueError("Sessão administrativa não autorizada.")
+                    parameters = command.get("parameters")
+                    if not isinstance(parameters, dict) or set(parameters) != {"mac", "approved"}:
+                        raise ValueError("Parâmetros de aprovação inválidos.")
+                    self.tracker.approve(router.id, parameters["mac"], parameters["approved"])
+                    self.publisher.publish_history(router)
+                    self.client.publish(
+                        f"bridge/{parts[1]}/result",
+                        json.dumps({"success": True, "request_id": request_id}),
+                        retain=False,
+                    )
+                    continue
                 if router.model in os.environ.get("BRIDGE_SUSPEND_MODELS", "").split(","):
                     raise ValueError("Autenticação suspensa até o roteador reconectar após reinicialização.")
                 if command["action"] != "refresh" and not self._authorized(command):
@@ -86,7 +101,16 @@ class MqttSubscriber:
                         continue
                     self.last_refresh[router.id] = now
                 else:
-                    self.control_router.execute(router.id, command["action"], command.get("parameters", {}))
+                    try:
+                        self.control_router.execute(router.id, command["action"], command.get("parameters", {}))
+                    except (RouterError, ValueError, TypeError, KeyError):
+                        if self.tracker is not None:
+                            self.tracker.audit(router.id, command["action"][:64], False)
+                            self.publisher.publish_history(router)
+                        raise
+                    if self.tracker is not None:
+                        self.tracker.audit(router.id, command["action"][:64], True)
+                        self.publisher.publish_history(router)
                 metric, devices = self.gateway.collect(router)
                 self.publisher.publish(router, metric, devices)
                 self.client.publish(

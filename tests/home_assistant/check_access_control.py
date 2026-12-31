@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from aiohttp import web
 
 sys.path.insert(0, "/config")
-from custom_components.bridge_admin import ActionView, UnlockView  # noqa: E402
+from custom_components.bridge_admin import ActionView, UnlockView, process_event  # noqa: E402
 
 
 class Request:
@@ -26,6 +26,28 @@ class Request:
 
 
 class AccessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_network_notifications_ignore_baseline_replay_and_retained_events(self):
+        hass = SimpleNamespace(data={"bridge_admin": {}}, bus=SimpleNamespace(async_fire=Mock()))
+        event = {"id": 1, "kind": "new_client", "mac": "AA:BB:CC:DD:EE:FF"}
+        message = SimpleNamespace(topic="bridge/72/events", payload=json.dumps(event), retain=False)
+        with (
+            patch("custom_components.bridge_admin.persistent_notification.async_create") as create,
+            patch("custom_components.bridge_admin.persistent_notification.async_dismiss") as dismiss,
+        ):
+            message.retain = True
+            process_event(hass, message)
+            create.assert_not_called()
+            message.retain = False
+            process_event(hass, message)
+            process_event(hass, message)
+            create.assert_called_once()
+            message.payload = json.dumps(dict(event, id=2, kind="client_approved"))
+            process_event(hass, message)
+            dismiss.assert_called_once()
+            message.payload = json.dumps(dict(event, id=3, kind="baseline_client"))
+            process_event(hass, message)
+            assert create.call_count == 1
+
     async def asyncSetUp(self):
         self.user = SimpleNamespace(
             id="admin",

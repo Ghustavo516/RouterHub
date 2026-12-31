@@ -4,16 +4,19 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from pathlib import Path
 
 from aiohttp import web
-from homeassistant.components import mqtt, panel_custom
+from homeassistant.components import mqtt, panel_custom, persistent_notification
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
+from homeassistant.core import callback
 
 DOMAIN = "bridge_admin"
 ACTIONS = {
+    "approve_device",
     "refresh",
     "block_device",
     "unblock_device",
@@ -52,11 +55,59 @@ async def async_setup(hass, config):
         module_url="/bridge_admin/panel.js",
         require_admin=True,
     )
+
+    @callback
+    def receive_event(message):
+        process_event(hass, message)
+
+    await mqtt.async_subscribe(hass, "bridge/+/events", receive_event, qos=1)
     return True
 
 
 async def async_setup_entry(hass, entry):
     return await async_setup(hass, {})
+
+
+@callback
+def process_event(hass, message):
+    if getattr(message, "retain", False) or len(message.payload) > 8192:
+        return
+    match = re.fullmatch(r"bridge/([a-f0-9]{2,256})/events", message.topic)
+    if not match:
+        return
+    try:
+        event = json.loads(message.payload)
+        if not isinstance(event, dict) or type(event.get("id")) is not int:
+            return
+    except (ValueError, TypeError):
+        return
+    node = match[1]
+    last_ids = hass.data[DOMAIN].setdefault("last_event_ids", {})
+    if event["id"] <= last_ids.get(node, 0):
+        return
+    last_ids[node] = event["id"]
+    hass.bus.async_fire("bridge_network_event", {"node": node, **event})
+    notification = f"bridge_router_{node}"
+    if event.get("kind") == "router_offline":
+        persistent_notification.async_create(
+            hass, "Um roteador parou de responder. Consulte o painel Bridge.", "Bridge: roteador offline", notification
+        )
+    elif event.get("kind") == "router_online":
+        persistent_notification.async_dismiss(hass, notification)
+    elif event.get("kind") in {"new_client", "client_approved"}:
+        mac = event.get("mac", "")
+        if not isinstance(mac, str) or not re.fullmatch(r"(?:[A-F0-9]{2}:){5}[A-F0-9]{2}", mac):
+            return
+        identifier = f"bridge_client_{node}_{mac.replace(':', '')}"
+        if event["kind"] == "client_approved":
+            persistent_notification.async_dismiss(hass, identifier)
+        else:
+            persistent_notification.async_create(
+                hass,
+                f"Cliente {mac} observado pela primeira vez. Revise em Bridge → Histórico e aprovações.",
+                "Bridge: novo dispositivo",
+                identifier,
+            )
 
 
 class UnlockView(HomeAssistantView):

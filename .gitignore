@@ -5,6 +5,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .idea/
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 
 config/routers.local.yaml
 config/routers.local.yml

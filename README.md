@@ -5,3 +5,6 @@ acesso restrito a administradores. No MQTT, os dispositivos são somente os rote
 do painel.
 
 Consulte [execução, MQTT, compatibilidade e limitações](docs/bridge.md).
+
+A central inclui histórico persistente, aprovação local de clientes, eventos, notificações e exportação de inventário.
+Consulte [recursos implementados e pesquisa de plataformas empresariais](docs/recursos.md).

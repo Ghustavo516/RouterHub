@@ -10,7 +10,7 @@ class BridgeAdminPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this.view = "overview";
+    this.view = "routers";
     this.query = "";
     this.registry = [];
     this.session = null;
@@ -58,7 +58,7 @@ class BridgeAdminPanel extends HTMLElement {
     return this.registry.find((e) => e.platform === "mqtt" && e.unique_id === unique)?.entity_id;
   }
   value(node, key) {
-    const state = this.state(this.entity(`bridge_${node}_${key}`));
+    const state = this.state(this.entity(`bridge_${node}_${key}`) || `sensor.bridge_${node}_${key}`);
     return state && !["unknown", "unavailable"].includes(state.state) ? state.state : null;
   }
   routers() {
@@ -79,6 +79,187 @@ class BridgeAdminPanel extends HTMLElement {
       }
     }
     return [...all.values()];
+  }
+  history(router) {
+    const id = this.entity(`bridge_${router.node}_history`) || `sensor.bridge_${router.node}_history`;
+    return this.state(id)?.attributes || {};
+  }
+  knownDevices() {
+    return this.routers().flatMap((router) =>
+      (this.history(router).devices || []).map((device) => ({ ...device, router })),
+    );
+  }
+  date(value) {
+    return value ? esc(new Date(value).toLocaleString("pt-BR")) : "—";
+  }
+  eventLabel(event) {
+    const labels = {
+      ip_conflict: "Possível conflito de IP",
+      ip_conflict_resolved: "Conflito de IP resolvido",
+      baseline_client: "Inventário inicial",
+      new_client: "Novo dispositivo",
+      client_returned: "Cliente retornou",
+      client_left: "Cliente saiu",
+      changed_ip_address: "IP alterado",
+      changed_name: "Nome alterado",
+      changed_blocked: "Bloqueio alterado",
+      changed_reserved_ip_address: "Reserva alterada",
+      router_online: "Roteador retornou",
+      router_offline: "Roteador sem resposta",
+      uptime_reset: "Uptime reiniciado",
+      client_approved: "Dispositivo aprovado",
+      approval_removed: "Aprovação removida",
+      command: "Comando administrativo",
+    };
+    return labels[event.kind] || event.kind;
+  }
+  exportHistory(format) {
+    if (!this.session || this.expires < Date.now() || !this.hass.user?.is_admin) return;
+    const rows = this.knownDevices();
+    const safe = (value) => {
+      const text = String(value ?? "");
+      const protectedText = /^[=+@\-\t\r]/.test(text) ? "'" + text : text;
+      return '"' + protectedText.replace(/"/g, '""') + '"';
+    };
+    const data =
+      format === "csv"
+        ? [
+            "Roteador,Nome,MAC,IP,Primeira observação,Última observação,Aprovado,Último estado",
+            ...rows.map((d) =>
+              [d.router.name, d.name, d.mac_address, d.ip_address, d.first_seen, d.last_seen, d.approved, d.presence]
+                .map(safe)
+                .join(","),
+            ),
+          ].join("\r\n")
+        : JSON.stringify(
+            {
+              exported_at: new Date().toISOString(),
+              routers: this.routers().map((r) => ({
+                name: r.name,
+                model: r.model,
+                ...this.history(r),
+              })),
+            },
+            null,
+            2,
+          );
+    const url = URL.createObjectURL(
+      new Blob([format === "csv" ? "\ufeff" : "", data], {
+        type: format === "csv" ? "text/csv;charset=utf-8" : "application/json",
+      }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `bridge-inventario.${format}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  historyView() {
+    const rows = this.knownDevices();
+    const events = this.routers()
+      .flatMap((router) => (this.history(router).events || []).map((event) => ({ ...event, router })))
+      .sort((a, b) => b.at.localeCompare(a.at) || b.id - a.id)
+      .slice(0, 200);
+    return html`<section class="inventory history-inventory">
+        <div class="inventory-head">
+          <div>
+            <h2>Inventário persistente</h2>
+            <p>Aprovação é um registro no Bridge. Não libera nem bloqueia o acesso à rede.</p>
+          </div>
+          <div class="button-row">
+            <button data-action="export" data-format="csv">Exportar CSV</button>
+            <button data-action="export" data-format="json">Exportar JSON</button>
+          </div>
+        </div>
+        ${this.routers().some((r) => this.history(r).stale)
+          ? '<div class="info-box">Há roteadores com leitura pendente. O último estado é histórico.</div>'
+          : ""}
+        ${this.routers().some((r) => this.history(r).inventory_truncated)
+          ? '<div class="info-box">Exibindo os 300 clientes mais recentes por roteador.</div>'
+          : ""}
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Dispositivo</th>
+                <th>Roteador</th>
+                <th>Última observação</th>
+                <th>Último estado</th>
+                <th>Aprovação</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows
+                .map(
+                  (d) =>
+                    html`<tr>
+                      <td>
+                        <b>${esc(d.name || d.mac_address)}</b><br /><small>${esc(d.mac_address)}</small> <br /><small
+                          >${esc(d.ip_address || "—")}</small
+                        >
+                      </td>
+                      <td>${esc(d.router.name)}</td>
+                      <td>${this.date(d.last_seen)}<br /><small>Primeira: ${this.date(d.first_seen)}</small></td>
+                      <td>
+                        ${esc(
+                          { present: "Presente", absent: "Ausente", observed: "Concessão / observado" }[d.presence],
+                        )}
+                      </td>
+                      <td>
+                        <button
+                          data-action="approve"
+                          data-node="${d.router.node}"
+                          data-mac="${esc(d.mac_address)}"
+                          data-approved="${d.approved ? "false" : "true"}"
+                          ${this.loading ? "disabled" : ""}
+                        >
+                          ${d.approved ? "Remover aprovação" : "Aprovar dispositivo"}
+                        </button>
+                      </td>
+                    </tr>`,
+                )
+                .join("") || '<tr><td colspan="5">Aguardando a primeira coleta autenticada.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section class="inventory activity history-inventory">
+        <div class="inventory-head">
+          <div>
+            <h2>Atividade da rede</h2>
+            <p>Eventos observados pelo Bridge desde o início do histórico.</p>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Quando</th>
+                <th>Roteador</th>
+                <th>Evento</th>
+                <th>Detalhes</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${events
+                .map(
+                  (e) =>
+                    html`<tr>
+                      <td>${this.date(e.at)}</td>
+                      <td>${esc(e.router.name)}</td>
+                      <td>${esc(this.eventLabel(e))}</td>
+                      <td>
+                        ${esc(e.name || e.mac || e.ip || e.action || "")}
+                        ${e.before !== undefined ? html`<br />${esc(e.before)} → ${esc(e.after)}` : ""}
+                        ${e.kind === "command" ? (e.success ? " · Confirmado" : " · Não confirmado") : ""}
+                      </td>
+                    </tr>`,
+                )
+                .join("") || '<tr><td colspan="4">Nenhum evento registrado.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </section>`;
   }
   online(router) {
     return this.value(router.node, "status") === "online";
@@ -142,7 +323,7 @@ class BridgeAdminPanel extends HTMLElement {
   }
   async action(router, action, parameters = {}) {
     if (this.loading) return;
-    if (action !== "refresh" && !router.controls_enabled) {
+    if (!["refresh", "approve_device"].includes(action) && !router.controls_enabled) {
       this.notice = "Os controles deste roteador estão bloqueados na configuração do Bridge.";
       this.render();
       return;
@@ -163,6 +344,19 @@ class BridgeAdminPanel extends HTMLElement {
     const el = event.target.closest("[data-action]");
     if (!el) return;
     const action = el.dataset.action;
+    if (action === "export") {
+      this.exportHistory(el.dataset.format);
+      return;
+    }
+    if (action === "approve") {
+      const router = this.routers().find((r) => r.node === el.dataset.node);
+      if (router)
+        this.action(router, "approve_device", {
+          mac: el.dataset.mac,
+          approved: el.dataset.approved === "true",
+        });
+      return;
+    }
     if (action === "menu") {
       this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true }));
       return;
@@ -269,7 +463,7 @@ class BridgeAdminPanel extends HTMLElement {
         </tr>`;
   }
   controlLabel(router) {
-    const label = router.controls_enabled ? "Controles habilitados" : "Controles bloqueados";
+    const label = router.controls_enabled ? "Administração habilitada" : "Somente leitura";
     const symbol = router.controls_enabled ? "shield-check-outline" : "lock-outline";
     return html`${icon(symbol)}${label}`;
   }
@@ -283,7 +477,9 @@ class BridgeAdminPanel extends HTMLElement {
   }
   lockNotice(router) {
     if (router.controls_enabled) return "";
-    return html`<div class="info-box">${icon("lock-outline")} Controles desativados por padrão.</div>`;
+    return html`<div class="info-box">
+      ${icon("lock-outline")} Este roteador está em modo somente leitura no cadastro do Bridge.
+    </div>`;
   }
   emptyRouters() {
     return html`<div class="empty">Aguardando os roteadores via MQTT.</div>`;
@@ -300,13 +496,17 @@ class BridgeAdminPanel extends HTMLElement {
       disabled = enabled ? "" : "disabled";
     let content = "";
     if (!d.mac_address) {
-      const guest = this.value(router.node, "guest_network_enabled");
       content = html`<div class="detail-grid">
           <div><label>Modelo</label><b>${esc(router.model)}</b></div>
           <div><label>Estado</label><b>${this.online(router) ? "Online" : "Indisponível"}</b></div>
           <div><label>IP WAN</label><b>${this.format(this.value(router.node, "wan_ip_address"))}</b></div>
           <div><label>Tempo ligado</label><b>${this.uptime(router.node)}</b></div>
         </div>
+        ${this.value(router.node, "collection_status") === "pending"
+          ? html`<div class="info-box">
+              O roteador responde na rede, mas a leitura autenticada está pendente. Os controles dependem desse acesso.
+            </div>`
+          : ""}
         <button class="primary full" data-action="refresh" data-node="${router.node}" ${this.loading ? "disabled" : ""}>
           ${icon("refresh")} Atualizar dados
         </button>`;
@@ -338,6 +538,23 @@ class BridgeAdminPanel extends HTMLElement {
             </button>
           </form>
         </section>`;
+      const clients = this.devices().filter((client) => client.memberships.includes(router.name));
+      content += html`<section class="action-section">
+        <h4>Dispositivos neste roteador <span class="muted">${clients.length}</span></h4>
+        <div class="client-list">
+          ${clients
+            .map(
+              (client) =>
+                html`<button class="client-row" data-action="device" data-mac="${esc(client.mac_address)}">
+                  <span
+                    ><b>${esc(client.name || client.mac_address)}</b>
+                    <small>${esc(client.ip_address || "Sem endereço IP")}</small></span
+                  >${icon("chevron-right")}
+                </button>`,
+            )
+            .join("") || '<p class="muted">Inventário ainda não disponível.</p>'}
+        </div>
+      </section>`;
     } else {
       content = html`<div class="detail-grid">
           <div><label>Endereço IP</label><b class="mono">${esc(d.ip_address || "—")}</b></div>
@@ -467,11 +684,10 @@ class BridgeAdminPanel extends HTMLElement {
         <main>
           <header class="page-header">
             <div>
-              <div class="eyebrow">BRIDGE</div>
               <h1>
-                ${this.view === "devices" ? "Dispositivos" : this.view === "routers" ? "Roteadores" : "Visão geral"}
+                ${this.view === "history" ? "Histórico" : this.view === "devices" ? "Dispositivos" : "Roteadores"}
               </h1>
-              <p>Estado e controles dos roteadores.</p>
+              <p>${routers.filter((r) => this.online(r)).length} de ${routers.length} roteadores online</p>
             </div>
             <button class="icon-button" data-action="lock" title="Bloquear sessão" aria-label="Bloquear sessão">
               ${icon("lock-outline")}
@@ -479,9 +695,9 @@ class BridgeAdminPanel extends HTMLElement {
           </header>
           <div class="tabs">
             ${[
-              ["overview", "view-dashboard-outline", "Visão geral"],
               ["routers", "router-wireless", "Roteadores"],
               ["devices", "devices", "Dispositivos"],
+              ["history", "history", "Histórico e aprovações"],
             ]
               .map(
                 ([key, ico, label]) =>
@@ -492,76 +708,49 @@ class BridgeAdminPanel extends HTMLElement {
               .join("")}
           </div>
           ${this.notice ? html`<div class="notice">${esc(this.notice)}</div>` : ""}
-          ${
-            this.view === "overview"
-              ? html`<section class="stats">
-                  <article>
-                    <span>Roteadores online</span
-                    ><b>${routers.filter((r) => this.online(r)).length}<small>/ ${routers.length}</small></b>
-                    <div class="stat-accent green-line"></div>
-                  </article>
-                  <article>
-                    <span>Clientes na rede</span><b>${devices.length}</b>
-                    <div class="stat-accent"></div>
-                  </article>
-                  <article>
-                    <span>Clientes bloqueados</span><b>${devices.filter((d) => d.blocked).length}</b>
-                    <div class="stat-accent amber-line"></div>
-                  </article>
-                  <article>
-                    <span>Acesso</span><b class="text-stat">Administrador ${icon("shield-check-outline")}</b>
-                    <div class="stat-accent green-line"></div>
-                  </article>
+          ${this.view === "routers"
+            ? html`<section class="section-head">
+                  <h2>Equipamentos <span>${routers.length}</span></h2>
+                  <p>Abra um roteador para acessar os controles e os clientes.</p>
+                </section>
+                <section class="router-grid">
+                  ${routers.map((r) => this.routerCard(r)).join("") || this.emptyRouters()}
                 </section>`
-              : ""
-          }
-          ${
-            this.view !== "devices"
-              ? html`<section class="section-head">
-                    <h2>Seus roteadores <span>${routers.length}</span></h2>
-                    <p>Selecione um equipamento para administrar.</p>
-                  </section>
-                  <section class="router-grid">
-                    ${routers.map((r) => this.routerCard(r)).join("") || this.emptyRouters()}
-                  </section>`
-              : ""
-          }
-          ${
-            this.view !== "routers"
-              ? html`<section class="inventory">
-                  <div class="inventory-head">
-                    <div>
-                      <h2>Dispositivos da rede <span>${devices.length}</span></h2>
-                      <p>Selecione um dispositivo para ver detalhes e ações.</p>
-                    </div>
-                    <div class="search">
-                      ${icon("magnify")}<input
-                        id="search"
-                        placeholder="Buscar nome, IP ou MAC"
-                        value="${esc(this.query)}"
-                      />
-                    </div>
+            : ""}
+          ${this.view === "devices"
+            ? html`<section class="inventory">
+                <div class="inventory-head">
+                  <div>
+                    <h2>Dispositivos da rede <span>${devices.length}</span></h2>
+                    <p>Selecione um dispositivo para ver detalhes e ações.</p>
                   </div>
-                  <div class="table-scroll">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>DISPOSITIVO</th>
-                          <th>ENDEREÇO IP</th>
-                          <th>ROTEADORES</th>
-                          <th>ESTADO</th>
-                          <th></th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        ${this.tableRows()}
-                      </tbody>
-                    </table>
+                  <div class="search">
+                    ${icon("magnify")}<input
+                      id="search"
+                      placeholder="Buscar nome, IP ou MAC"
+                      value="${esc(this.query)}"
+                    />
                   </div>
-                </section>`
-              : ""
-          }
-          <footer>BRIDGE <span>·</span> Administração local, funções de acordo com o firmware.</footer>
+                </div>
+                <div class="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>DISPOSITIVO</th>
+                        <th>ENDEREÇO IP</th>
+                        <th>ROTEADORES</th>
+                        <th>ESTADO</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${this.tableRows()}
+                    </tbody>
+                  </table>
+                </div>
+              </section>`
+            : ""}
+          ${this.view === "history" ? this.historyView() : ""}
         </main>
         ${this.drawer()}
       </div>`;
@@ -571,15 +760,40 @@ class BridgeAdminPanel extends HTMLElement {
   }
 }
 const STYLE = css`
+  .activity {
+    margin-top: 24px;
+  }
+  .tabs {
+    overflow-x: auto;
+  }
+  .tabs button {
+    white-space: nowrap;
+  }
+
+  .client-list {
+    display: grid;
+    gap: 6px;
+  }
+  .client-row {
+    width: 100%;
+    justify-content: space-between;
+    text-align: left;
+  }
+  .client-row span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .client-row small {
+    display: block;
+    color: #99a8bf;
+    margin-top: 4px;
+  }
+
   :host {
     color-scheme: dark;
     display: block;
     min-height: 100vh;
-    font-family:
-      -apple-system,
-      BlinkMacSystemFont,
-      "Segoe UI",
-      sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     color: #e5ebf6;
     background: #0b1120;
     font-size: 14px;
@@ -651,9 +865,9 @@ const STYLE = css`
     margin: 0;
   }
   h1 {
-    font-size: 32px;
+    font-size: 26px;
     letter-spacing: -1px;
-    font-weight: 750;
+    font-weight: 600;
   }
   h2 {
     font-size: 19px;
@@ -744,7 +958,6 @@ const STYLE = css`
     color: #fff;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 7px 16px #4f9dff22;
   }
   .brand-mark.small {
     width: 38px;
@@ -818,7 +1031,7 @@ const STYLE = css`
     position: relative;
     background: #141e30;
     border: 1px solid #243047;
-    border-radius: 13px;
+    border-radius: 6px;
     padding: 21px 23px;
     overflow: hidden;
   }
@@ -828,7 +1041,7 @@ const STYLE = css`
   }
   .stats b {
     display: block;
-    font-size: 32px;
+    font-size: 26px;
     letter-spacing: -1px;
     margin: 13px 0 3px;
   }
@@ -890,7 +1103,7 @@ const STYLE = css`
   .router-card {
     background: #141e30;
     border: 1px solid #243047;
-    border-radius: 14px;
+    border-radius: 6px;
     padding: 23px;
     box-shadow: 0 3px 7px #14213c03;
   }
@@ -995,7 +1208,7 @@ const STYLE = css`
   .inventory {
     background: #141e30;
     border: 1px solid #243047;
-    border-radius: 14px;
+    border-radius: 6px;
     overflow: hidden;
   }
   .inventory-head {
@@ -1210,7 +1423,6 @@ const STYLE = css`
     border: 1px solid #29344b;
     border-radius: 22px;
     padding: 40px;
-    box-shadow: 0 25px 80px #20497416;
   }
   .gate-card .brand-mark {
     margin-bottom: 28px;
@@ -1399,6 +1611,27 @@ const STYLE = css`
     }
     .gate {
       padding: 18px;
+    }
+  }
+
+  @media (max-width: 700px) {
+    .history-inventory tr {
+      display: block;
+      padding: 16px;
+      border-bottom: 1px solid #26314a;
+    }
+    .history-inventory td {
+      display: block;
+      padding: 5px 0;
+    }
+    .history-inventory td:last-child {
+      position: static;
+    }
+    .history-inventory td:nth-child(2)::before {
+      content: "";
+    }
+    .history-inventory button {
+      min-height: 44px;
     }
   }
 `;
