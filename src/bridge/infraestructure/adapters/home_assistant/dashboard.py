@@ -39,7 +39,7 @@ def build_dashboard(routers, entity_ids=None):
         prefix = f"sensor.bridge_{node}_"
         supported = supported_sensor_keys(router)
         summary = (
-            ("overview", "Estado"),
+            ("status", "Estado"),
             ("manufacturer", "Fabricante"),
             ("model", "Modelo"),
             ("local_ip_address", "IP local"),
@@ -55,7 +55,11 @@ def build_dashboard(routers, entity_ids=None):
         for key, name in summary:
             if key not in supported:
                 continue
-            if key == "guest_network_enabled" and guest_control:
+            if key == "status":
+                entities.append(
+                    {"type": "custom:bridge-status-row", "entity": entity_ids.get(f"bridge_{node}_{key}", prefix + key)}
+                )
+            elif key == "guest_network_enabled" and guest_control:
                 guest_entity = entity_ids.get(f"bridge_{node}_{key}", prefix + key)
                 for state, enabled, label, icon in (
                     ("False", True, "Ativar", "mdi:wifi"),

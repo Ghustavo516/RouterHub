@@ -111,3 +111,36 @@ class BridgeClientsCard extends HTMLElement {
 }
 
 customElements.define("bridge-clients-card", BridgeClientsCard);
+
+class BridgeStatusRow extends HTMLElement {
+  setConfig(config) {
+    this.config = config;
+    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host { display: block; }
+        .row { display: flex; align-items: center; min-height: 40px; }
+        ha-icon { color: var(--state-icon-color); margin-right: 16px; }
+        .label { flex: 1; }
+        .badge { border-radius: 999px; font-size: 0.8rem; font-weight: 600; padding: 5px 10px; }
+        .online { color: var(--success-color); background: color-mix(in srgb, var(--success-color) 18%, transparent); }
+        .offline { color: var(--error-color); background: color-mix(in srgb, var(--error-color) 18%, transparent); }
+        .unknown { color: var(--secondary-text-color); background: var(--secondary-background-color); }
+      </style>
+      <div class="row">
+        <ha-icon icon="mdi:eye"></ha-icon><span class="label">Estado</span><span class="badge"></span>
+      </div>
+    `;
+  }
+
+  set hass(hass) {
+    if (!this.config) return;
+    const state = hass.states[this.config.entity]?.state?.toLowerCase();
+    const category = ["online", "offline"].includes(state) ? state : "unknown";
+    const badge = this.shadowRoot.querySelector(".badge");
+    badge.className = `badge ${category}`;
+    badge.textContent = category === "unknown" ? "Indisponível" : category === "online" ? "Online" : "Offline";
+  }
+}
+
+customElements.define("bridge-status-row", BridgeStatusRow);

@@ -76,6 +76,10 @@ def test_dashboard_is_native_and_scales_with_router_count(tmp_path: Path):
     assert clients["cards"][0]["type"] == "custom:bridge-clients-card"
     assert clients["cards"][0]["grid_options"] == {"columns": "full"}
     summary = dashboard["views"][0]["sections"][0]["cards"][0]
+    assert summary["entities"][0] == {
+        "type": "custom:bridge-status-row",
+        "entity": "sensor.bridge_726f757465725f31_status",
+    }
     assert any(row.get("name") == "Fabricante" for row in summary["entities"])
     guest_rows = [row for row in summary["entities"] if row.get("type") == "conditional"]
     assert {row["row"]["action_name"] for row in guest_rows} == {"Ativar", "Desativar"}
@@ -182,4 +186,4 @@ def test_dashboard_uses_existing_home_assistant_entity_ids(tmp_path: Path):
     write_dashboard([router], path, registry)
     summary = yaml.safe_load(path.read_text())["views"][0]["sections"][0]["cards"][0]
     assert any(row["entity"] == "sensor.router_one_model" for row in summary["entities"])
-    assert any(row["entity"] == "sensor.bridge_6f6e65_overview" for row in summary["entities"])
+    assert any(row["entity"] == "sensor.bridge_6f6e65_status" for row in summary["entities"])

@@ -62,7 +62,7 @@ Assistant](https://www.home-assistant.io/common-tasks/general/integrations/).
 
 O perfil `review` já registra o recurso do card de clientes. Em uma instalação Home Assistant existente, copie
 `home_assistant/www/bridge-clients-card.js` para `/config/www/bridge/` e registre
-`/local/bridge/bridge-clients-card.js?v=2` como recurso JavaScript do Lovelace para usar o dashboard Bridge.
+`/local/bridge/bridge-clients-card.js?v=3` como recurso JavaScript do Lovelace para usar o dashboard Bridge.
 
 ## Descoberta e compatibilidade
 
